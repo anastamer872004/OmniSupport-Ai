@@ -5,6 +5,7 @@ from typing import Any, Protocol
 from uuid import UUID
 
 from app.core.constants import DialectCode, IntentType, UrgencyLevel
+from app.rag.protocols import RetrievedChunk
 from app.schemas.ai import ToolCallRecord
 
 
@@ -27,6 +28,7 @@ class LLMRequest:
     intent: IntentType = IntentType.GENERAL_FAQ
     urgency: UrgencyLevel = UrgencyLevel.LOW
     tool_results: list[ToolCallRecord] = field(default_factory=list)
+    retrieved_chunks: list[RetrievedChunk] = field(default_factory=list)
     model_override: str | None = None
     max_tokens: int = 512
 

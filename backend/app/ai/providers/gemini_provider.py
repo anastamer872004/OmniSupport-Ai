@@ -85,6 +85,15 @@ class GeminiLLMProvider:
         if request.history:
             history_lines = [f"{msg.role}: {msg.content}" for msg in request.history]
             sections.append("Conversation History:\n" + "\n".join(history_lines))
+        if request.retrieved_chunks:
+            evidence_lines = [
+                f"[source:{chunk.document_slug}] ({chunk.document_title}): {chunk.content}"
+                for chunk in request.retrieved_chunks
+            ]
+            sections.append(
+                "Verified Knowledge Base Evidence (cite inline as [source:<slug>]):\n"
+                + "\n".join(evidence_lines)
+            )
         if request.tool_results:
             serialized = json.dumps(
                 [record.model_dump() for record in request.tool_results],

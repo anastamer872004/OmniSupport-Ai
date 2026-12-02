@@ -1,4 +1,4 @@
-"""Observable multi-stage AI customer support pipeline."""
+"""Observable multi-stage AI customer support pipeline with Hybrid RAG & citations."""
 
 import logging
 import time
@@ -15,7 +15,17 @@ from app.core.config import Settings
 from app.core.constants import DialectCode, IntentType, UrgencyLevel
 from app.core.exceptions import LLMProviderError
 from app.models.conversation import Message
-from app.schemas.ai import AITraceDTO, ClassificationResult, StageTiming, ToolCallRecord
+from app.rag.protocols import RetrievalMode, RetrievedChunk
+from app.rag.query_rewriter import ContextualQueryRewriter
+from app.rag.retriever import HybridRAGRetriever
+from app.repositories.knowledge_repository import KnowledgeRepository
+from app.schemas.ai import (
+    AITraceDTO,
+    CitationDTO,
+    ClassificationResult,
+    StageTiming,
+    ToolCallRecord,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -23,9 +33,9 @@ SYSTEM_PROMPT = (
     "You are OmniSupport AI for NileMart E-Commerce & Logistics. "
     "Reply concisely in the customer's exact dialect "
     "(Egyptian Arabic ar-EG, MSA ar-MSA, or English). "
-    "Ground all order and return answers strictly in verified tool outputs. "
-    "Never invent order statuses, policies, or personal data. "
-    "If confidence is low or the customer requests a human, acknowledge escalation politely."
+    "Ground all policy answers strictly in verified Knowledge Base evidence and cite inline "
+    "as [source:<slug>]. Ground order/return answers strictly in verified tool outputs. "
+    "Never invent policies, citations, or order statuses."
 )
 
 
@@ -41,7 +51,7 @@ class PipelineExecutionResult:
 
 
 class SupportAIPipeline:
-    """Orchestrates guardrails, classification, memory, tools, LLM, and escalation."""
+    """Orchestrates guardrails, classification, memory, Hybrid RAG, tools, LLM, and handoff."""
 
     def __init__(
         self,
@@ -51,6 +61,8 @@ class SupportAIPipeline:
         guardrail: InputGuardrail,
         classifier: DialectAndIntentClassifier,
         memory_manager: ConversationMemoryManager,
+        query_rewriter: ContextualQueryRewriter | None = None,
+        rag_retriever: HybridRAGRetriever | None = None,
     ) -> None:
         self._settings = settings
         self._primary_provider = primary_provider
@@ -58,6 +70,8 @@ class SupportAIPipeline:
         self._guardrail = guardrail
         self._classifier = classifier
         self._memory_manager = memory_manager
+        self._query_rewriter = query_rewriter or ContextualQueryRewriter()
+        self._rag_retriever = rag_retriever
 
     async def process(
         self,
@@ -66,6 +80,7 @@ class SupportAIPipeline:
         user_text: str,
         history_messages: list[Message],
         tool_registry: SupportToolRegistry,
+        knowledge_repo: KnowledgeRepository | None = None,
     ) -> PipelineExecutionResult:
         """Execute all pipeline stages and return response with full X-Ray trace."""
         pipeline_start = time.perf_counter()
@@ -85,7 +100,8 @@ class SupportAIPipeline:
 
         t2 = time.perf_counter()
         history = self._memory_manager.build_history(history_messages)
-        timings.append(StageTiming(stage="memory_window", latency_ms=self._elapsed_ms(t2)))
+        rewritten_query = self._query_rewriter.rewrite(guardrail_result.sanitized_text, history)
+        timings.append(StageTiming(stage="memory_and_rewrite", latency_ms=self._elapsed_ms(t2)))
 
         t3 = time.perf_counter()
         tool_calls = await self._execute_tools(
@@ -96,20 +112,36 @@ class SupportAIPipeline:
         )
         timings.append(StageTiming(stage="tool_execution", latency_ms=self._elapsed_ms(t3)))
 
-        if classification.requires_human:
-            return self._build_human_handoff(classification, tool_calls, timings, pipeline_start)
-
         t4 = time.perf_counter()
+        retrieved_chunks = await self._retrieve_knowledge(
+            knowledge_repo=knowledge_repo,
+            tenant_id=tenant_id,
+            query=rewritten_query,
+            classification=classification,
+        )
+        timings.append(StageTiming(stage="hybrid_rag", latency_ms=self._elapsed_ms(t4)))
+
+        if classification.requires_human:
+            return self._build_human_handoff(
+                classification,
+                rewritten_query,
+                tool_calls,
+                retrieved_chunks,
+                timings,
+                pipeline_start,
+            )
+
+        t5 = time.perf_counter()
         llm_response = await self._call_llm_with_fallback(
             sanitized_text=guardrail_result.sanitized_text,
             history=history,
             classification=classification,
             tool_calls=tool_calls,
+            retrieved_chunks=retrieved_chunks,
         )
-        timings.append(StageTiming(stage="llm_generation", latency_ms=self._elapsed_ms(t4)))
+        timings.append(StageTiming(stage="llm_generation", latency_ms=self._elapsed_ms(t5)))
 
         escalated, escalation_reason = self._evaluate_escalation(classification, llm_response)
-        total_ms = self._elapsed_ms(pipeline_start)
         trace = AITraceDTO(
             provider=llm_response.provider,
             model=llm_response.model,
@@ -122,9 +154,11 @@ class SupportAIPipeline:
             prompt_tokens=llm_response.prompt_tokens,
             completion_tokens=llm_response.completion_tokens,
             estimated_cost_usd=llm_response.estimated_cost_usd,
-            total_latency_ms=total_ms,
+            total_latency_ms=self._elapsed_ms(pipeline_start),
+            rewritten_query=rewritten_query,
             stage_timings=timings,
             tool_calls=tool_calls,
+            citations=self._to_citations(retrieved_chunks),
         )
         return PipelineExecutionResult(
             reply_text=llm_response.content,
@@ -132,6 +166,27 @@ class SupportAIPipeline:
             escalated=escalated,
             escalation_reason=escalation_reason,
             trace=trace,
+        )
+
+    async def _retrieve_knowledge(
+        self,
+        knowledge_repo: KnowledgeRepository | None,
+        tenant_id: UUID,
+        query: str,
+        classification: ClassificationResult,
+    ) -> list[RetrievedChunk]:
+        """Run Hybrid RRF + Rerank retrieval when the query benefits from KB evidence."""
+        if knowledge_repo is None or self._rag_retriever is None:
+            return []
+        if classification.intent == IntentType.GREETING:
+            return []
+        return await self._rag_retriever.retrieve(
+            repo=knowledge_repo,
+            tenant_id=tenant_id,
+            query=query,
+            top_k=3,
+            mode=RetrievalMode.HYBRID_RRF_RERANK,
+            intent=classification.intent,
         )
 
     async def _execute_tools(
@@ -167,6 +222,7 @@ class SupportAIPipeline:
         history: list[LLMMessage],
         classification: ClassificationResult,
         tool_calls: list[ToolCallRecord],
+        retrieved_chunks: list[RetrievedChunk],
     ) -> LLMResponse:
         """Select model tier by urgency and fall back gracefully on provider failure."""
         model_override = (
@@ -182,6 +238,7 @@ class SupportAIPipeline:
             intent=classification.intent,
             urgency=classification.urgency,
             tool_results=tool_calls,
+            retrieved_chunks=retrieved_chunks,
             model_override=model_override,
             max_tokens=self._settings.llm_max_tokens,
         )
@@ -223,7 +280,6 @@ class SupportAIPipeline:
             estimated_cost_usd=0.0,
             total_latency_ms=self._elapsed_ms(started),
             stage_timings=timings,
-            tool_calls=[],
         )
         return PipelineExecutionResult(
             reply_text=reply,
@@ -236,7 +292,9 @@ class SupportAIPipeline:
     def _build_human_handoff(
         self,
         classification: ClassificationResult,
+        rewritten_query: str,
         tool_calls: list[ToolCallRecord],
+        retrieved_chunks: list[RetrievedChunk],
         timings: list[StageTiming],
         started: float,
     ) -> PipelineExecutionResult:
@@ -260,8 +318,10 @@ class SupportAIPipeline:
             completion_tokens=0,
             estimated_cost_usd=0.0,
             total_latency_ms=self._elapsed_ms(started),
+            rewritten_query=rewritten_query,
             stage_timings=timings,
             tool_calls=tool_calls,
+            citations=self._to_citations(retrieved_chunks),
         )
         return PipelineExecutionResult(
             reply_text=reply,
@@ -270,6 +330,24 @@ class SupportAIPipeline:
             escalation_reason=reason,
             trace=trace,
         )
+
+    @staticmethod
+    def _to_citations(chunks: list[RetrievedChunk]) -> list[CitationDTO]:
+        """Convert retrieved knowledge chunks into serializable citation DTOs."""
+        return [
+            CitationDTO(
+                chunk_id=chunk.chunk_id,
+                document_slug=chunk.document_slug,
+                document_title=chunk.document_title,
+                category=chunk.category,
+                snippet=chunk.content[:220],
+                dense_score=chunk.dense_score,
+                lexical_score=chunk.lexical_score,
+                rrf_score=chunk.rrf_score,
+                rerank_score=chunk.rerank_score,
+            )
+            for chunk in chunks
+        ]
 
     @staticmethod
     def _localize_refusal(dialect: DialectCode) -> str:

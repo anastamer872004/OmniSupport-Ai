@@ -40,6 +40,20 @@ class ToolCallRecord(BaseModel):
     latency_ms: float = Field(ge=0.0)
 
 
+class CitationDTO(BaseModel):
+    """Evidence citation linking an AI answer to a verified knowledge chunk."""
+
+    chunk_id: UUID
+    document_slug: str
+    document_title: str
+    category: str
+    snippet: str
+    dense_score: float
+    lexical_score: float
+    rrf_score: float
+    rerank_score: float
+
+
 class StageTiming(BaseModel):
     """Execution duration of a single AI pipeline stage."""
 
@@ -65,6 +79,8 @@ class AITraceDTO(BaseModel):
     completion_tokens: int
     estimated_cost_usd: float
     total_latency_ms: float
+    rewritten_query: str | None = None
     stage_timings: list[StageTiming] = Field(default_factory=list)
     tool_calls: list[ToolCallRecord] = Field(default_factory=list)
+    citations: list[CitationDTO] = Field(default_factory=list)
     created_at: datetime | None = None

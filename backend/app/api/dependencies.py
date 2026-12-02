@@ -8,6 +8,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.ai.pipeline import SupportAIPipeline
 from app.core.config import Settings
 from app.database.session import DatabaseSessionManager
+from app.rag.protocols import EmbeddingProvider
+from app.rag.retriever import HybridRAGRetriever
 from app.services.health_service import HealthService
 from app.services.message_engine import UnifiedMessageEngine
 
@@ -42,6 +44,18 @@ def get_health_service(request: Request) -> HealthService:
     """Return HealthService singleton from app state."""
     service: HealthService = request.app.state.health_service
     return service
+
+
+def get_embedding_provider(request: Request) -> EmbeddingProvider:
+    """Return configured EmbeddingProvider singleton from app state."""
+    provider: EmbeddingProvider = request.app.state.embedding_provider
+    return provider
+
+
+def get_rag_retriever(request: Request) -> HybridRAGRetriever:
+    """Return configured HybridRAGRetriever singleton from app state."""
+    retriever: HybridRAGRetriever = request.app.state.rag_retriever
+    return retriever
 
 
 def get_message_engine(

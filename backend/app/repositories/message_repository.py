@@ -110,8 +110,10 @@ class MessageRepository:
             completion_tokens=trace.completion_tokens,
             estimated_cost_usd=trace.estimated_cost_usd,
             total_latency_ms=trace.total_latency_ms,
+            rewritten_query=trace.rewritten_query,
             stage_timings_json=[item.model_dump() for item in trace.stage_timings],
             tool_calls_json=[item.model_dump() for item in trace.tool_calls],
+            citations_json=[item.model_dump(mode="json") for item in trace.citations],
         )
         self._session.add(record)
         await self._session.flush()

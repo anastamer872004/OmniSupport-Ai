@@ -19,10 +19,11 @@ from app.models.conversation import Conversation
 from app.models.telemetry import AITrace
 from app.repositories.conversation_repository import ConversationRepository
 from app.repositories.customer_repository import CustomerRepository
+from app.repositories.knowledge_repository import KnowledgeRepository
 from app.repositories.message_repository import MessageRepository
 from app.repositories.order_repository import OrderRepository
 from app.repositories.tenant_repository import TenantRepository
-from app.schemas.ai import AITraceDTO, StageTiming, ToolCallRecord
+from app.schemas.ai import AITraceDTO, CitationDTO, StageTiming, ToolCallRecord
 from app.schemas.message import ChatTurnResponse, MessageDTO, NormalizedInboundMessage
 
 
@@ -37,6 +38,7 @@ class UnifiedMessageEngine:
         self._conversations = ConversationRepository(session)
         self._messages = MessageRepository(session)
         self._orders = OrderRepository(session)
+        self._knowledge = KnowledgeRepository(session)
 
     async def process_inbound(self, payload: NormalizedInboundMessage) -> ChatTurnResponse:
         """Persist inbound message, invoke AI pipeline, and store reply & trace."""
@@ -81,6 +83,7 @@ class UnifiedMessageEngine:
             user_text=payload.text,
             history_messages=prior_messages,
             tool_registry=tool_registry,
+            knowledge_repo=self._knowledge,
         )
 
         reply_msg = await self._messages.create_message(
@@ -203,7 +206,9 @@ class UnifiedMessageEngine:
             completion_tokens=trace.completion_tokens,
             estimated_cost_usd=trace.estimated_cost_usd,
             total_latency_ms=trace.total_latency_ms,
+            rewritten_query=trace.rewritten_query,
             stage_timings=[StageTiming.model_validate(item) for item in trace.stage_timings_json],
             tool_calls=[ToolCallRecord.model_validate(item) for item in trace.tool_calls_json],
+            citations=[CitationDTO.model_validate(item) for item in trace.citations_json],
             created_at=trace.created_at,
         )

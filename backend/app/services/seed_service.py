@@ -7,6 +7,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.constants import DialectCode, OrderStatus
 from app.models.commerce import Order
+from app.rag.embeddings import DeterministicMultilingualEmbeddingProvider
+from app.rag.protocols import EmbeddingProvider
+from app.rag.seed_knowledge import KnowledgeSeedService
 from app.repositories.order_repository import OrderRepository
 from app.repositories.tenant_repository import TenantRepository
 
@@ -14,12 +17,17 @@ logger = logging.getLogger(__name__)
 
 
 class DemoSeedService:
-    """Seeds reproducible NileMart tenant and realistic multilingual orders."""
+    """Seeds reproducible NileMart tenant, sample orders, and multilingual KB corpus."""
 
-    def __init__(self, session: AsyncSession) -> None:
+    def __init__(
+        self,
+        session: AsyncSession,
+        embedding_provider: EmbeddingProvider | None = None,
+    ) -> None:
         self._session = session
         self._tenants = TenantRepository(session)
         self._orders = OrderRepository(session)
+        self._embeddings = embedding_provider or DeterministicMultilingualEmbeddingProvider()
 
     async def seed_demo_data(self, tenant_slug: str = "nile-mart") -> None:
         """Idempotently provision the demo tenant and sample e-commerce orders."""
@@ -86,6 +94,14 @@ class DemoSeedService:
                 self._session.add(Order(tenant_id=tenant.id, **item))
                 created_count += 1
 
+        kb_seeded = await KnowledgeSeedService(self._session, self._embeddings).seed_corpus(
+            tenant.id
+        )
         await self._session.commit()
-        if created_count > 0:
-            logger.info("Seeded %d demo orders for tenant '%s'.", created_count, tenant_slug)
+        if created_count > 0 or kb_seeded > 0:
+            logger.info(
+                "Seeded %d demo orders and %d knowledge docs for tenant '%s'.",
+                created_count,
+                kb_seeded,
+                tenant_slug,
+            )

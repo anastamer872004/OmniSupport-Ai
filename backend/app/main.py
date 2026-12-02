@@ -20,6 +20,10 @@ from app.core.constants import CORRELATION_ID_HEADER
 from app.core.exceptions import OmniSupportError, ResourceNotFoundError, TenantIsolationError
 from app.core.logging import LoggingConfigurator, correlation_id_ctx
 from app.database.session import DatabaseSessionManager
+from app.rag.embeddings import EmbeddingProviderFactory
+from app.rag.query_rewriter import ContextualQueryRewriter
+from app.rag.reranker import CrossSignalReranker
+from app.rag.retriever import HybridRAGRetriever
 from app.services.health_service import HealthService
 from app.services.seed_service import DemoSeedService
 
@@ -38,6 +42,11 @@ def create_app(
     active_db = db_manager or DatabaseSessionManager(active_settings.database_url)
     primary_llm = LLMProviderFactory.create_primary(active_settings)
     fallback_llm = LLMProviderFactory.create_fallback()
+    embedding_provider = EmbeddingProviderFactory.create(active_settings)
+    rag_retriever = HybridRAGRetriever(
+        embedding_provider=embedding_provider,
+        reranker=CrossSignalReranker(),
+    )
     ai_pipeline = SupportAIPipeline(
         settings=active_settings,
         primary_provider=primary_llm,
@@ -45,6 +54,8 @@ def create_app(
         guardrail=InputGuardrail(),
         classifier=DialectAndIntentClassifier(),
         memory_manager=ConversationMemoryManager(),
+        query_rewriter=ContextualQueryRewriter(),
+        rag_retriever=rag_retriever,
     )
     health_service = HealthService(
         settings=active_settings,
@@ -57,7 +68,10 @@ def create_app(
         if seed_on_startup:
             try:
                 async with active_db.create_session() as session:
-                    await DemoSeedService(session).seed_demo_data(active_settings.demo_tenant_slug)
+                    await DemoSeedService(
+                        session=session,
+                        embedding_provider=embedding_provider,
+                    ).seed_demo_data(active_settings.demo_tenant_slug)
             except Exception as exc:
                 logger.warning("Startup demo seed skipped: %s", exc)
         yield
@@ -66,12 +80,14 @@ def create_app(
 
     app = FastAPI(
         title=active_settings.app_name,
-        version="0.1.0",
+        version="0.2.0",
         lifespan=lifespan,
     )
     app.state.settings = active_settings
     app.state.db_manager = active_db
     app.state.ai_pipeline = ai_pipeline
+    app.state.embedding_provider = embedding_provider
+    app.state.rag_retriever = rag_retriever
     app.state.health_service = health_service
 
     app.add_middleware(

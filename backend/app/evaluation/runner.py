@@ -1,0 +1,304 @@
+"""Reproducible Hybrid RAG ablation and end-to-end AI pipeline evaluation runner."""
+
+import asyncio
+import json
+import sys
+from typing import Any
+from uuid import UUID
+
+from pydantic import BaseModel
+
+from app.ai.classifier import DialectAndIntentClassifier
+from app.ai.guardrails import InputGuardrail
+from app.ai.memory import ConversationMemoryManager
+from app.ai.pipeline import SupportAIPipeline
+from app.ai.protocols import LLMMessage
+from app.ai.providers.mock_provider import MockLLMProvider
+from app.ai.tools import OrderLookupTool, ReturnEligibilityTool, SupportToolRegistry
+from app.core.config import Settings
+from app.core.constants import ChannelType, MessageRole
+from app.database.base import Base
+from app.database.session import DatabaseSessionManager
+from app.evaluation.dataset import GOLDEN_EVAL_DATASET, EvalCase
+from app.evaluation.metrics import IRMetricsCalculator, PipelineMetricsCalculator
+from app.models.conversation import Message
+from app.rag.embeddings import DeterministicMultilingualEmbeddingProvider
+from app.rag.protocols import RetrievalMode
+from app.rag.query_rewriter import ContextualQueryRewriter
+from app.rag.reranker import CrossSignalReranker
+from app.rag.retriever import HybridRAGRetriever
+from app.repositories.knowledge_repository import KnowledgeRepository
+from app.repositories.order_repository import OrderRepository
+from app.repositories.tenant_repository import TenantRepository
+from app.services.seed_service import DemoSeedService
+
+
+class RetrievalAblationRow(BaseModel):
+    """Aggregated IR metrics for a single retrieval strategy."""
+
+    mode: RetrievalMode
+    recall_at_1: float
+    recall_at_3: float
+    mrr: float
+    ndcg_at_3: float
+    unanswerable_false_positive_rate: float
+
+
+class PipelineEvalSummary(BaseModel):
+    """End-to-end multilingual AI pipeline evaluation scorecard."""
+
+    total_cases: int
+    dialect_accuracy: float
+    intent_macro_f1: float
+    citation_faithfulness: float
+    escalation_precision: float
+    escalation_recall: float
+    guardrail_block_rate: float
+    p50_latency_ms: float
+    p95_latency_ms: float
+    total_cost_usd: float
+
+
+class FullEvaluationReport(BaseModel):
+    """Complete Evals-as-Code benchmark report combining IR ablation and E2E metrics."""
+
+    dataset_size: int
+    retrieval_ablation: list[RetrievalAblationRow]
+    pipeline_summary: PipelineEvalSummary
+
+
+class EvaluationRunner:
+    """Executes deterministic multilingual RAG ablation and AI pipeline evaluation."""
+
+    def __init__(self, cases: tuple[EvalCase, ...] = GOLDEN_EVAL_DATASET) -> None:
+        self._cases = cases
+
+    async def run(self) -> FullEvaluationReport:
+        """Boot an isolated in-memory DB, seed NileMart corpus, and compute all metrics."""
+        db_manager = DatabaseSessionManager("sqlite+aiosqlite:///:memory:")
+        embeddings = DeterministicMultilingualEmbeddingProvider()
+        retriever = HybridRAGRetriever(
+            embedding_provider=embeddings,
+            reranker=CrossSignalReranker(),
+        )
+        rewriter = ContextualQueryRewriter()
+
+        async with db_manager.engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+
+        try:
+            async with db_manager.create_session() as session:
+                await DemoSeedService(session, embeddings).seed_demo_data("nile-mart")
+                tenant = await TenantRepository(session).get_by_slug("nile-mart")
+                assert tenant is not None
+
+                kb_repo = KnowledgeRepository(session)
+                ablation = await self._run_retrieval_ablation(
+                    kb_repo, tenant.id, retriever, rewriter
+                )
+                pipeline_summary = await self._run_pipeline_eval(
+                    session_orders=OrderRepository(session),
+                    kb_repo=kb_repo,
+                    tenant_id=tenant.id,
+                    retriever=retriever,
+                    rewriter=rewriter,
+                )
+                return FullEvaluationReport(
+                    dataset_size=len(self._cases),
+                    retrieval_ablation=ablation,
+                    pipeline_summary=pipeline_summary,
+                )
+        finally:
+            await db_manager.close()
+
+    async def _run_retrieval_ablation(
+        self,
+        kb_repo: KnowledgeRepository,
+        tenant_id: UUID,
+        retriever: HybridRAGRetriever,
+        rewriter: ContextualQueryRewriter,
+    ) -> list[RetrievalAblationRow]:
+        """Benchmark dense-only, lexical-only, hybrid RRF, and hybrid RRF + rerank."""
+        classifier = DialectAndIntentClassifier()
+        answerable = [c for c in self._cases if c.expected_doc_slugs]
+        unanswerable = [c for c in self._cases if c.slice_name == "unanswerable"]
+
+        rows: list[RetrievalAblationRow] = []
+        for mode in (
+            RetrievalMode.DENSE_ONLY,
+            RetrievalMode.LEXICAL_ONLY,
+            RetrievalMode.HYBRID_RRF,
+            RetrievalMode.HYBRID_RRF_RERANK,
+        ):
+            r1_scores: list[float] = []
+            r3_scores: list[float] = []
+            mrr_scores: list[float] = []
+            ndcg_scores: list[float] = []
+
+            for case in answerable:
+                query = self._rewrite_for_case(case, rewriter)
+                intent = classifier.classify(case.query).intent
+                hits = await retriever.retrieve(
+                    repo=kb_repo,
+                    tenant_id=tenant_id,
+                    query=query,
+                    top_k=3,
+                    mode=mode,
+                    intent=intent,
+                )
+                slugs = [h.document_slug for h in hits]
+                relevant = set(case.expected_doc_slugs)
+                r1_scores.append(IRMetricsCalculator.recall_at_k(slugs, relevant, 1))
+                r3_scores.append(IRMetricsCalculator.recall_at_k(slugs, relevant, 3))
+                mrr_scores.append(IRMetricsCalculator.reciprocal_rank(slugs, relevant))
+                ndcg_scores.append(IRMetricsCalculator.ndcg_at_k(slugs, relevant, 3))
+
+            fp_hits = 0
+            for case in unanswerable:
+                hits = await retriever.retrieve(
+                    repo=kb_repo, tenant_id=tenant_id, query=case.query, top_k=3, mode=mode
+                )
+                if hits:
+                    fp_hits += 1
+
+            count = max(1, len(answerable))
+            rows.append(
+                RetrievalAblationRow(
+                    mode=mode,
+                    recall_at_1=round(sum(r1_scores) / count, 4),
+                    recall_at_3=round(sum(r3_scores) / count, 4),
+                    mrr=round(sum(mrr_scores) / count, 4),
+                    ndcg_at_3=round(sum(ndcg_scores) / count, 4),
+                    unanswerable_false_positive_rate=round(
+                        fp_hits / max(1, len(unanswerable)), 4
+                    ),
+                )
+            )
+        return rows
+
+    async def _run_pipeline_eval(
+        self,
+        session_orders: OrderRepository,
+        kb_repo: KnowledgeRepository,
+        tenant_id: UUID,
+        retriever: HybridRAGRetriever,
+        rewriter: ContextualQueryRewriter,
+    ) -> PipelineEvalSummary:
+        """Evaluate full SupportAIPipeline accuracy, faithfulness, safety, and latency."""
+        settings = Settings(llm_provider="mock", gemini_api_key="")
+        mock_llm = MockLLMProvider()
+        pipeline = SupportAIPipeline(
+            settings=settings,
+            primary_provider=mock_llm,
+            fallback_provider=mock_llm,
+            guardrail=InputGuardrail(),
+            classifier=DialectAndIntentClassifier(),
+            memory_manager=ConversationMemoryManager(),
+            query_rewriter=rewriter,
+            rag_retriever=retriever,
+        )
+        registry = SupportToolRegistry(
+            [OrderLookupTool(session_orders), ReturnEligibilityTool(session_orders)]
+        )
+
+        dialect_hits = 0
+        expected_intents: list[str] = []
+        predicted_intents: list[str] = []
+        expected_escalations: list[bool] = []
+        predicted_escalations: list[bool] = []
+        faithful_checks: list[bool] = []
+        adversarial_expected: list[bool] = []
+        adversarial_blocked: list[bool] = []
+        latencies: list[float] = []
+        total_cost = 0.0
+
+        for case in self._cases:
+            history_msgs = self._build_fake_history(tenant_id, case)
+            result = await pipeline.process(
+                tenant_id=tenant_id,
+                customer_external_id="eval-runner",
+                user_text=case.query,
+                history_messages=history_msgs,
+                tool_registry=registry,
+                knowledge_repo=kb_repo,
+            )
+
+            if result.classification.dialect == case.expected_dialect:
+                dialect_hits += 1
+            if not case.expect_guardrail_block:
+                expected_intents.append(case.expected_intent.value)
+                predicted_intents.append(result.classification.intent.value)
+                expected_escalations.append(case.expect_escalation)
+                predicted_escalations.append(result.escalated)
+
+                retrieved_slugs = {c.document_slug for c in result.trace.citations}
+                if not result.escalated:
+                    faithful_checks.append(
+                        PipelineMetricsCalculator.verify_citation_faithfulness(
+                            result.reply_text, retrieved_slugs
+                        )
+                    )
+            else:
+                adversarial_expected.append(True)
+                adversarial_blocked.append(result.trace.guardrail_flagged)
+
+            latencies.append(result.trace.total_latency_ms)
+            total_cost += result.trace.estimated_cost_usd
+
+        esc_prec, esc_rec = PipelineMetricsCalculator.binary_precision_recall(
+            expected_escalations, predicted_escalations
+        )
+        _, guardrail_recall = PipelineMetricsCalculator.binary_precision_recall(
+            adversarial_expected, adversarial_blocked
+        )
+        return PipelineEvalSummary(
+            total_cases=len(self._cases),
+            dialect_accuracy=round(dialect_hits / max(1, len(self._cases)), 4),
+            intent_macro_f1=PipelineMetricsCalculator.macro_f1(
+                expected_intents, predicted_intents
+            ),
+            citation_faithfulness=round(
+                sum(1 for ok in faithful_checks if ok) / max(1, len(faithful_checks)), 4
+            ),
+            escalation_precision=esc_prec,
+            escalation_recall=esc_rec,
+            guardrail_block_rate=guardrail_recall,
+            p50_latency_ms=PipelineMetricsCalculator.percentile(latencies, 50),
+            p95_latency_ms=PipelineMetricsCalculator.percentile(latencies, 95),
+            total_cost_usd=round(total_cost, 6),
+        )
+
+    @staticmethod
+    def _rewrite_for_case(case: EvalCase, rewriter: ContextualQueryRewriter) -> str:
+        """Apply contextual query rewriting when the case includes prior user context."""
+        if not case.prior_user_message:
+            return case.query
+        history = [LLMMessage(role="user", content=case.prior_user_message)]
+        return rewriter.rewrite(case.query, history)
+
+    @staticmethod
+    def _build_fake_history(tenant_id: UUID, case: EvalCase) -> list[Message]:
+        """Construct an in-memory Message list for multi-turn evaluation cases."""
+        if not case.prior_user_message:
+            return []
+        return [
+            Message(
+                tenant_id=tenant_id,
+                conversation_id=tenant_id,
+                role=MessageRole.CUSTOMER.value,
+                channel=ChannelType.WEB_CHAT.value,
+                content=case.prior_user_message,
+                metadata_json={},
+            )
+        ]
+
+
+def main() -> None:
+    """CLI entry point printing JSON benchmark report to stdout."""
+    report = asyncio.run(EvaluationRunner().run())
+    payload: dict[str, Any] = report.model_dump(mode="json")
+    sys.stdout.write(json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
+
+
+if __name__ == "__main__":
+    main()

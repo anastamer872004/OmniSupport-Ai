@@ -42,7 +42,7 @@ class MockLLMProvider:
         )
 
     def _render_reply(self, request: LLMRequest) -> tuple[str, float]:
-        """Dispatch response formatting by tool outputs and customer intent."""
+        """Dispatch response formatting by tool outputs, RAG evidence, and intent."""
         tool_map = {
             record.tool_name: record.output for record in request.tool_results if record.success
         }
@@ -50,7 +50,24 @@ class MockLLMProvider:
             return self._format_return_reply(request.dialect, tool_map["check_return_eligibility"])
         if "lookup_order_status" in tool_map:
             return self._format_order_reply(request.dialect, tool_map["lookup_order_status"])
+        if request.retrieved_chunks:
+            return self._format_rag_reply(request.dialect, request.retrieved_chunks[0])
         return self._format_intent_reply(request.dialect, request.intent)
+
+    @staticmethod
+    def _format_rag_reply(dialect: DialectCode, chunk: Any) -> tuple[str, float]:
+        """Format a strictly grounded reply with inline [source:<slug>] citation."""
+        paragraphs = [p.strip() for p in str(chunk.content).split("\n\n") if p.strip()]
+        ar_excerpt = paragraphs[-1] if len(paragraphs) > 1 else paragraphs[0]
+        en_excerpt = paragraphs[0]
+        cite = f"[source:{chunk.document_slug}]"
+        calibrated_conf = round(min(0.95, max(0.74, float(chunk.rerank_score) + 0.35)), 2)
+
+        if dialect == DialectCode.EGYPTIAN_ARABIC:
+            return f"بحسب سياسة NileMart: {ar_excerpt} {cite}", calibrated_conf
+        if dialect == DialectCode.MSA_ARABIC:
+            return f"وفقاً لسياسة NileMart: {ar_excerpt} {cite}", calibrated_conf
+        return f"According to NileMart policy: {en_excerpt} {cite}", calibrated_conf
 
     @staticmethod
     def _format_order_reply(dialect: DialectCode, data: dict[str, Any]) -> tuple[str, float]:
