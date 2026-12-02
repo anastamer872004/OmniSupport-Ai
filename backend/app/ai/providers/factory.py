@@ -24,6 +24,7 @@ class LLMProviderFactory:
             return GeminiLLMProvider(
                 api_key=settings.gemini_api_key.strip(),
                 default_model=settings.gemini_fast_model,
+                fallback_models=settings.gemini_fallback_model_list,
                 timeout_seconds=settings.llm_timeout_seconds,
             )
 

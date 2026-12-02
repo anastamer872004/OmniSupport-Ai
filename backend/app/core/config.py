@@ -29,8 +29,11 @@ class Settings(BaseSettings):
 
     llm_provider: str = Field(default="auto")
     gemini_api_key: str = Field(default="")
-    gemini_fast_model: str = Field(default="gemini-2.5-flash")
-    gemini_reasoning_model: str = Field(default="gemini-2.5-pro")
+    gemini_fast_model: str = Field(default="gemini-3.5-flash-lite")
+    gemini_reasoning_model: str = Field(default="gemini-3.5-flash")
+    gemini_fallback_models: str = Field(
+        default="gemini-3.5-flash,gemini-3.5-flash-lite,gemini-3.1-flash-lite"
+    )
     gemini_embedding_model: str = Field(default="gemini-embedding-001")
     llm_timeout_seconds: float = Field(default=20.0, gt=0.5, le=120.0)
     llm_max_tokens: int = Field(default=1024, ge=64, le=8192)
@@ -64,6 +67,11 @@ class Settings(BaseSettings):
     def cors_origin_list(self) -> list[str]:
         """Return parsed CORS allowed origins."""
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+
+    @property
+    def gemini_fallback_model_list(self) -> list[str]:
+        """Return ordered Gemini fallback model identifiers."""
+        return [m.strip() for m in self.gemini_fallback_models.split(",") if m.strip()]
 
 
 @lru_cache

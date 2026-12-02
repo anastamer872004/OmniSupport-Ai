@@ -15,16 +15,18 @@ logger = logging.getLogger(__name__)
 
 
 class GeminiLLMProvider:
-    """Calls Gemini models via google-genai with timeout protection and cost tracking."""
+    """Calls Gemini via google-genai with multi-model fallback, timeout, and cost tracking."""
 
     def __init__(
         self,
         api_key: str,
         default_model: str,
+        fallback_models: list[str] | None = None,
         timeout_seconds: float = 20.0,
     ) -> None:
         self._client = genai.Client(api_key=api_key)
         self._default_model = default_model
+        self._fallback_models = fallback_models or []
         self._timeout_seconds = timeout_seconds
 
     @property
@@ -33,8 +35,8 @@ class GeminiLLMProvider:
         return "gemini"
 
     async def generate(self, request: LLMRequest) -> LLMResponse:
-        """Invoke Gemini asynchronously with bounded timeout and token accounting."""
-        model_name = request.model_override or self._default_model
+        """Invoke Gemini with automatic model fallback chain and token accounting."""
+        candidates = self._candidate_models(request.model_override)
         contents = self._build_contents(request)
         config = types.GenerateContentConfig(
             system_instruction=request.system_prompt,
@@ -42,28 +44,46 @@ class GeminiLLMProvider:
             temperature=0.3,
         )
 
-        try:
-            response = await asyncio.wait_for(
-                asyncio.to_thread(
-                    self._client.models.generate_content,
-                    model=model_name,
-                    contents=contents,
-                    config=config,
-                ),
-                timeout=self._timeout_seconds,
-            )
-        except TimeoutError as exc:
-            msg = f"Gemini request timed out after {self._timeout_seconds}s"
-            raise LLMProviderError(msg) from exc
-        except Exception as exc:
-            logger.exception("Gemini provider call failed")
-            raise LLMProviderError(f"Gemini provider error: {exc}") from exc
+        last_error = "No Gemini candidate models configured."
+        for model_name in candidates:
+            try:
+                response = await asyncio.wait_for(
+                    asyncio.to_thread(
+                        self._client.models.generate_content,
+                        model=model_name,
+                        contents=contents,
+                        config=config,
+                    ),
+                    timeout=self._timeout_seconds,
+                )
+                return self._parse_response(model_name, response)
+            except TimeoutError:
+                last_error = f"Model '{model_name}' timed out after {self._timeout_seconds}s"
+                logger.warning("Gemini timeout on %s; trying next fallback model.", model_name)
+            except Exception as exc:
+                last_error = f"Model '{model_name}' failed: {exc}"
+                logger.warning("Gemini call failed on %s; trying next fallback model.", model_name)
 
-        text = (response.text or "").strip()
+        raise LLMProviderError(f"All Gemini models failed. Last error: {last_error}")
+
+    def _candidate_models(self, override: str | None) -> list[str]:
+        """Deduplicate ordered primary + fallback Gemini model candidates."""
+        ordered = [override or self._default_model, *self._fallback_models]
+        seen: set[str] = set()
+        result: list[str] = []
+        for model_name in ordered:
+            if model_name and model_name not in seen:
+                seen.add(model_name)
+                result.append(model_name)
+        return result
+
+    def _parse_response(self, model_name: str, response: object) -> LLMResponse:
+        """Extract text, token usage, and estimated USD cost from Gemini response."""
+        text = str(getattr(response, "text", "") or "").strip()
         if not text:
-            raise LLMProviderError("Gemini returned an empty response.")
+            raise LLMProviderError(f"Gemini model '{model_name}' returned an empty response.")
 
-        usage = response.usage_metadata
+        usage = getattr(response, "usage_metadata", None)
         prompt_tokens = int(getattr(usage, "prompt_token_count", 0) or 0)
         completion_tokens = int(getattr(usage, "candidates_token_count", 0) or 0)
         cost_usd = self._estimate_cost(model_name, prompt_tokens, completion_tokens)
@@ -80,7 +100,7 @@ class GeminiLLMProvider:
 
     @staticmethod
     def _build_contents(request: LLMRequest) -> str:
-        """Assemble bounded conversation history, tool facts, and latest user turn."""
+        """Assemble bounded conversation history, RAG evidence, tool facts, and latest turn."""
         sections: list[str] = []
         if request.history:
             history_lines = [f"{msg.role}: {msg.content}" for msg in request.history]

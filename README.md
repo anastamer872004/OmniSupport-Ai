@@ -106,7 +106,7 @@ docker compose up -d --build
 - **FastAPI Swagger / OpenAPI Docs:** `http://localhost:8000/docs`
 - **Readiness Probe:** `http://localhost:8000/api/v1/ready`
 
-To switch from the deterministic offline fallback to live Google Gemini models (`gemini-2.5-flash` / `gemini-2.5-pro` / `gemini-embedding-001` via the current `google-genai` SDK), set `GEMINI_API_KEY` in `.env` and restart `omnisupport_backend`.
+To switch from the deterministic offline fallback to live Google Gemini models (`gemini-3.5-flash-lite` / `gemini-3.5-flash` with automatic multi-model fallback + `gemini-embedding-001` via the current `google-genai` SDK), set `GEMINI_API_KEY` in `.env` and restart `omnisupport_backend`.
 
 ---
 
