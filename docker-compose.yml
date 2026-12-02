@@ -1,0 +1,77 @@
+name: omnisupport-ai
+
+services:
+  omnisupport_postgres:
+    image: pgvector/pgvector:pg16
+    container_name: omnisupport_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-omnisupport}
+      POSTGRES_USER: ${POSTGRES_USER:-omnisupport}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-omnisupport_dev_only}
+    ports:
+      - "${POSTGRES_HOST_PORT:-5433}:5432"
+    volumes:
+      - omnisupport_pg_data:/var/lib/postgresql/data
+      - ./infrastructure/database/init_pgvector.sql:/docker-entrypoint-initdb.d/01-init-pgvector.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-omnisupport} -d ${POSTGRES_DB:-omnisupport}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - omnisupport_net
+
+  omnisupport_redis:
+    image: redis:7-alpine
+    container_name: omnisupport_redis
+    restart: unless-stopped
+    ports:
+      - "${REDIS_HOST_PORT:-6380}:6379"
+    volumes:
+      - omnisupport_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - omnisupport_net
+
+  omnisupport_backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: omnisupport_backend
+    restart: unless-stopped
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-omnisupport}:${POSTGRES_PASSWORD:-omnisupport_dev_only}@omnisupport_postgres:5432/${POSTGRES_DB:-omnisupport}
+      REDIS_URL: redis://omnisupport_redis:6379/0
+      LLM_PROVIDER: ${LLM_PROVIDER:-auto}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_FAST_MODEL: ${GEMINI_FAST_MODEL:-gemini-2.5-flash}
+      GEMINI_REASONING_MODEL: ${GEMINI_REASONING_MODEL:-gemini-2.5-pro}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173}
+    ports:
+      - "8000:8000"
+    depends_on:
+      omnisupport_postgres:
+        condition: service_healthy
+      omnisupport_redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/v1/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - omnisupport_net
+
+volumes:
+  omnisupport_pg_data:
+  omnisupport_redis_data:
+
+networks:
+  omnisupport_net:
+    driver: bridge
