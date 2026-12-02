@@ -68,6 +68,20 @@ services:
     networks:
       - omnisupport_net
 
+  omnisupport_frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: omnisupport_frontend
+    restart: unless-stopped
+    ports:
+      - "5173:80"
+    depends_on:
+      omnisupport_backend:
+        condition: service_healthy
+    networks:
+      - omnisupport_net
+
 volumes:
   omnisupport_pg_data:
   omnisupport_redis_data:
