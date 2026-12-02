@@ -1,0 +1,121 @@
+{
+  "name": "OmniSupport AI — 02 Human Escalation Notifier (Sub-Workflow)",
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "none",
+    "timezone": "Africa/Cairo"
+  },
+  "tags": [
+    {
+      "name": "omnisupport-ai"
+    },
+    {
+      "name": "human-handoff"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "node-subworkflow-trigger",
+      "name": "Execute Workflow Trigger",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1,
+      "position": [220, 260],
+      "parameters": {}
+    },
+    {
+      "id": "node-format-alert",
+      "name": "Format Human Handoff Payload",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [480, 260],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "assign-conv",
+              "name": "conversation_id",
+              "value": "={{ $json.turns?.[0]?.conversation_id || '' }}",
+              "type": "string"
+            },
+            {
+              "id": "assign-esc",
+              "name": "escalation_id",
+              "value": "={{ $json.turns?.[0]?.escalation_id || '' }}",
+              "type": "string"
+            },
+            {
+              "id": "assign-dialect",
+              "name": "dialect",
+              "value": "={{ $json.turns?.[0]?.trace?.dialect || 'unknown' }}",
+              "type": "string"
+            },
+            {
+              "id": "assign-intent",
+              "name": "intent",
+              "value": "={{ $json.turns?.[0]?.trace?.intent || 'unknown' }}",
+              "type": "string"
+            },
+            {
+              "id": "assign-conf",
+              "name": "confidence",
+              "value": "={{ $json.turns?.[0]?.trace?.confidence ?? 0 }}",
+              "type": "number"
+            },
+            {
+              "id": "assign-summary",
+              "name": "alert_text",
+              "value": "={{ '[OmniSupport Escalation] Channel=' + ($json.channel || 'unknown') + ' | Dialect=' + ($json.turns?.[0]?.trace?.dialect || 'unknown') + ' | Intent=' + ($json.turns?.[0]?.trace?.intent || 'unknown') }}",
+              "type": "string"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "node-dispatch-alert",
+      "name": "Dispatch Support Team Alert",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [760, 260],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500,
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SUPPORT_ALERT_WEBHOOK_URL }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { text: $json.alert_text, conversation_id: $json.conversation_id, escalation_id: $json.escalation_id, dialect: $json.dialect, intent: $json.intent, confidence: $json.confidence } }}",
+        "options": {
+          "timeout": 10000
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Execute Workflow Trigger": {
+      "main": [
+        [
+          {
+            "node": "Format Human Handoff Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Human Handoff Payload": {
+      "main": [
+        [
+          {
+            "node": "Dispatch Support Team Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}

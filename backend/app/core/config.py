@@ -38,6 +38,18 @@ class Settings(BaseSettings):
 
     cors_origins: str = Field(default="http://localhost:5173")
 
+    # Omnichannel integrations (outbound delivery stays safely simulated unless enabled)
+    outbound_delivery_enabled: bool = Field(default=False)
+    evolution_api_url: str = Field(default="")
+    evolution_api_key: str = Field(default="")
+    evolution_instance: str = Field(default="")
+    meta_app_secret: str = Field(default="")
+    meta_access_token: str = Field(default="")
+    meta_verify_token: str = Field(default="omnisupport_dev_verify_token")
+    telegram_bot_token: str = Field(default="")
+    telegram_webhook_secret: str = Field(default="")
+    generic_webhook_secret: str = Field(default="")
+
     @field_validator("llm_provider")
     @classmethod
     def validate_llm_provider(cls, value: str) -> str:

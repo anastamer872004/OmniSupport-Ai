@@ -15,6 +15,7 @@ from app.ai.memory import ConversationMemoryManager
 from app.ai.pipeline import SupportAIPipeline
 from app.ai.providers.factory import LLMProviderFactory
 from app.api.v1.router import api_v1_router
+from app.channels.registry import ChannelAdapterRegistry
 from app.core.config import Settings, get_settings
 from app.core.constants import CORRELATION_ID_HEADER
 from app.core.exceptions import OmniSupportError, ResourceNotFoundError, TenantIsolationError
@@ -88,6 +89,7 @@ def create_app(
     app.state.ai_pipeline = ai_pipeline
     app.state.embedding_provider = embedding_provider
     app.state.rag_retriever = rag_retriever
+    app.state.channel_registry = ChannelAdapterRegistry.from_settings(active_settings)
     app.state.health_service = health_service
 
     app.add_middleware(

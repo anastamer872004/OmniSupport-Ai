@@ -1,0 +1,170 @@
+{
+  "name": "OmniSupport AI — 01 Omnichannel Webhook Router",
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "none",
+    "timezone": "Africa/Cairo"
+  },
+  "tags": [
+    {
+      "name": "omnisupport-ai"
+    },
+    {
+      "name": "omnichannel"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "node-webhook-in",
+      "name": "Inbound Channel Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [220, 300],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "omnisupport-inbound/:channel",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      }
+    },
+    {
+      "id": "node-forward-api",
+      "name": "Forward to OmniSupport FastAPI",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [480, 300],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000,
+      "parameters": {
+        "method": "POST",
+        "url": "={{ ($env.OMNISUPPORT_API_URL || 'http://omnisupport_backend:8000') + '/api/v1/webhooks/' + $json.params.channel }}",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "tenant_slug",
+              "value": "={{ $env.OMNISUPPORT_TENANT_SLUG || 'nile-mart' }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.body }}",
+        "options": {
+          "timeout": 15000
+        }
+      }
+    },
+    {
+      "id": "node-check-escalation",
+      "name": "Requires Human Escalation?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [740, 300],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "cond-escalated",
+              "leftValue": "={{ Boolean($json.turns?.[0]?.trace?.escalated) }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "node-trigger-handoff",
+      "name": "Call Escalation Notifier Sub-Workflow",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.1,
+      "position": [1000, 180],
+      "parameters": {
+        "source": "parameter",
+        "workflowId": "={{ $env.OMNISUPPORT_ESCALATION_WORKFLOW_ID || '' }}"
+      }
+    },
+    {
+      "id": "node-respond-ok",
+      "name": "Respond Webhook OK",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1260, 300],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { status: 'processed', channel: $json.channel, processed_count: $json.processed_count } }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Inbound Channel Webhook": {
+      "main": [
+        [
+          {
+            "node": "Forward to OmniSupport FastAPI",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Forward to OmniSupport FastAPI": {
+      "main": [
+        [
+          {
+            "node": "Requires Human Escalation?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Requires Human Escalation?": {
+      "main": [
+        [
+          {
+            "node": "Call Escalation Notifier Sub-Workflow",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Webhook OK",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call Escalation Notifier Sub-Workflow": {
+      "main": [
+        [
+          {
+            "node": "Respond Webhook OK",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}

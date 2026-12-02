@@ -6,6 +6,7 @@ from fastapi import Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.pipeline import SupportAIPipeline
+from app.channels.registry import ChannelAdapterRegistry
 from app.core.config import Settings
 from app.database.session import DatabaseSessionManager
 from app.rag.protocols import EmbeddingProvider
@@ -56,6 +57,12 @@ def get_rag_retriever(request: Request) -> HybridRAGRetriever:
     """Return configured HybridRAGRetriever singleton from app state."""
     retriever: HybridRAGRetriever = request.app.state.rag_retriever
     return retriever
+
+
+def get_channel_registry(request: Request) -> ChannelAdapterRegistry:
+    """Return ChannelAdapterRegistry singleton from app state."""
+    registry: ChannelAdapterRegistry = request.app.state.channel_registry
+    return registry
 
 
 def get_message_engine(
