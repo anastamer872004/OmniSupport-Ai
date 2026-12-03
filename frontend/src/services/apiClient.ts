@@ -6,6 +6,7 @@ import type {
   ChannelType,
   ChatTurnResponse,
   EscalationDTO,
+  HealthResponseDTO,
   KnowledgeDocumentDTO,
   KnowledgeSearchResponse,
   RetrievalMode,
@@ -94,6 +95,10 @@ export class OmniSupportApiClient {
         top_k: topK,
       }),
     });
+  }
+
+  async getReadiness(): Promise<HealthResponseDTO> {
+    return this.request<HealthResponseDTO>("/ready");
   }
 
   async getAnalyticsOverview(): Promise<AnalyticsOverviewDTO> {

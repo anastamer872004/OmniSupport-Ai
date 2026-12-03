@@ -135,6 +135,19 @@ export interface EscalationDTO {
   created_at: string;
 }
 
+export interface ComponentHealthDTO {
+  name: string;
+  healthy: boolean;
+  detail: string;
+}
+
+export interface HealthResponseDTO {
+  status: string;
+  service: string;
+  environment: string;
+  components: ComponentHealthDTO[];
+}
+
 export interface AnalyticsOverviewDTO {
   tenant_slug: string;
   total_conversations: number;
