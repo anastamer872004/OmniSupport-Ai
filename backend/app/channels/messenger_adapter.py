@@ -41,6 +41,22 @@ class MessengerMetaAdapter:
         """Return True when Meta access token is configured and outbound mode enabled."""
         return bool(self._outbound_enabled and self._access_token)
 
+    @property
+    def signature_enforced(self) -> bool:
+        """Return True when Meta X-Hub-Signature-256 HMAC verification is active."""
+        return bool(self._app_secret)
+
+    def missing_config(self) -> list[str]:
+        """List missing env vars required for live Messenger delivery."""
+        missing: list[str] = []
+        if not self._app_secret:
+            missing.append("META_APP_SECRET")
+        if not self._access_token:
+            missing.append("META_ACCESS_TOKEN")
+        if not self._outbound_enabled:
+            missing.append("OUTBOUND_DELIVERY_ENABLED=true")
+        return missing
+
     def verify_challenge(self, mode: str | None, token: str | None) -> bool:
         """Validate Meta webhook subscription handshake token."""
         if mode != "subscribe" or not self._verify_token or not token:

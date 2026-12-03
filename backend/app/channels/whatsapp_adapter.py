@@ -41,6 +41,24 @@ class WhatsAppEvolutionAdapter:
             self._outbound_enabled and self._api_url and self._api_key and self._instance
         )
 
+    @property
+    def signature_enforced(self) -> bool:
+        """Return True when Evolution API key header verification is active."""
+        return bool(self._api_key)
+
+    def missing_config(self) -> list[str]:
+        """List missing env vars required for live WhatsApp delivery."""
+        missing: list[str] = []
+        if not self._api_url:
+            missing.append("EVOLUTION_API_URL")
+        if not self._api_key:
+            missing.append("EVOLUTION_API_KEY")
+        if not self._instance:
+            missing.append("EVOLUTION_INSTANCE")
+        if not self._outbound_enabled:
+            missing.append("OUTBOUND_DELIVERY_ENABLED=true")
+        return missing
+
     def verify_signature(self, headers: Mapping[str, str], raw_body: bytes) -> bool:
         """Verify Evolution API key header with constant-time comparison when configured."""
         _ = raw_body

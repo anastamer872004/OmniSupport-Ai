@@ -122,6 +122,8 @@ export interface ChannelInfoDTO {
   channel: ChannelType;
   webhook_path: string;
   live_outbound_enabled: boolean;
+  signature_enforced: boolean;
+  missing_config: string[];
   mode: string;
 }
 

@@ -52,6 +52,7 @@ class Settings(BaseSettings):
     telegram_bot_token: str = Field(default="")
     telegram_webhook_secret: str = Field(default="")
     generic_webhook_secret: str = Field(default="")
+    n8n_escalation_webhook_url: str = Field(default="")
 
     @field_validator("llm_provider")
     @classmethod

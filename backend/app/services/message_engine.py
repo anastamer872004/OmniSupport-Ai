@@ -25,14 +25,21 @@ from app.repositories.order_repository import OrderRepository
 from app.repositories.tenant_repository import TenantRepository
 from app.schemas.ai import AITraceDTO, CitationDTO, StageTiming, ToolCallRecord
 from app.schemas.message import ChatTurnResponse, MessageDTO, NormalizedInboundMessage
+from app.services.escalation_notifier import EscalationWebhookNotifier
 
 
 class UnifiedMessageEngine:
     """Processes normalized messages across all channels with strict idempotency."""
 
-    def __init__(self, session: AsyncSession, pipeline: SupportAIPipeline) -> None:
+    def __init__(
+        self,
+        session: AsyncSession,
+        pipeline: SupportAIPipeline,
+        escalation_notifier: EscalationWebhookNotifier | None = None,
+    ) -> None:
         self._session = session
         self._pipeline = pipeline
+        self._escalation_notifier = escalation_notifier
         self._tenants = TenantRepository(session)
         self._customers = CustomerRepository(session)
         self._conversations = ConversationRepository(session)
@@ -120,6 +127,20 @@ class UnifiedMessageEngine:
             escalation_id = escalation.id
 
         await self._session.commit()
+        if escalation_id is not None and self._escalation_notifier is not None:
+            await self._escalation_notifier.notify(
+                tenant_slug=payload.tenant_slug,
+                channel=payload.channel.value,
+                conversation_id=conversation.id,
+                escalation_id=escalation_id,
+                dialect=ai_result.classification.dialect.value,
+                intent=ai_result.classification.intent.value,
+                confidence=ai_result.trace.confidence,
+                reason=ai_result.escalation_reason or "ai_escalation",
+                summary=self._build_escalation_summary(
+                    payload.text, ai_result.classification.intent
+                ),
+            )
         return ChatTurnResponse(
             conversation_id=conversation.id,
             conversation_status=ConversationStatus(conversation.status),

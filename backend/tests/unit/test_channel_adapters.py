@@ -104,3 +104,9 @@ def test_telegram_and_generic_adapters_verify_tokens_and_parse_messages() -> Non
     sig = "sha256=" + hmac.new(b"gen-sec", raw, hashlib.sha256).hexdigest()
     assert gen.verify_signature({"x-webhook-signature": sig}, raw) is True
     assert gen.verify_signature({}, raw) is False
+    assert gen.signature_enforced is True
+    assert gen.missing_config() == []
+
+    unconfigured_wa = WhatsAppEvolutionAdapter()
+    assert "EVOLUTION_API_KEY" in unconfigured_wa.missing_config()
+    assert "OUTBOUND_DELIVERY_ENABLED=true" in unconfigured_wa.missing_config()

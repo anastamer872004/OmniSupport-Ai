@@ -228,7 +228,13 @@ export function OperationsView() {
                   <strong>{CHANNEL_LABELS[ch.channel] ?? ch.channel}</strong>
                   <div className="muted" style={{ fontSize: "0.74rem" }}>
                     Endpoint: <code>{ch.webhook_path}</code>
+                    {ch.signature_enforced && " · Auth Verified"}
                   </div>
+                  {ch.missing_config.length > 0 && (
+                    <div className="muted" style={{ fontSize: "0.72rem", marginTop: "0.18rem" }}>
+                      To activate live: <code>{ch.missing_config.join(", ")}</code>
+                    </div>
+                  )}
                 </div>
                 <span className={`badge ${ch.live_outbound_enabled ? "ok" : "info"}`}>
                   {ch.live_outbound_enabled ? "Live Mode" : "Safe Simulator"}

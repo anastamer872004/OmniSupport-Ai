@@ -1,5 +1,5 @@
 {
-  "name": "OmniSupport AI — 03 Knowledge Base Ingestion & Health Sync",
+  "name": "OmniSupport AI — 03 Knowledge Base Ingestion & Re-Embedding Sync",
   "active": false,
   "settings": {
     "executionOrder": "v1",
@@ -39,7 +39,7 @@
       "waitBetweenTries": 2000,
       "parameters": {
         "method": "POST",
-        "url": "={{ ($env.OMNISUPPORT_API_URL || 'http://omnisupport_backend:8000') + '/api/v1/knowledge/documents' }}",
+        "url": "={{ ($env.OMNISUPPORT_API_URL || 'http://host.docker.internal:8000') + '/api/v1/knowledge/documents' }}",
         "sendBody": true,
         "specifyBody": "json",
         "jsonBody": "={{ { tenant_slug: $json.body.tenant_slug || ($env.OMNISUPPORT_TENANT_SLUG || 'nile-mart'), slug: $json.body.slug, title: $json.body.title, category: $json.body.category, content: $json.body.content } }}",

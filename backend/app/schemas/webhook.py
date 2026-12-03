@@ -7,11 +7,13 @@ from app.schemas.message import ChatTurnResponse
 
 
 class ChannelInfoDTO(BaseModel):
-    """Operational metadata for a registered messaging channel."""
+    """Operational metadata and activation readiness for a messaging channel."""
 
     channel: ChannelType
     webhook_path: str
     live_outbound_enabled: bool
+    signature_enforced: bool = False
+    missing_config: list[str] = Field(default_factory=list)
     mode: str
 
 

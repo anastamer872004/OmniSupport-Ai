@@ -33,6 +33,15 @@ class ChannelAdapter(Protocol):
         """Return True when real outbound API credentials are configured and enabled."""
         ...
 
+    @property
+    def signature_enforced(self) -> bool:
+        """Return True when cryptographic/token webhook verification is active."""
+        ...
+
+    def missing_config(self) -> list[str]:
+        """Return env var names required to activate live delivery on this channel."""
+        ...
+
     def verify_signature(self, headers: Mapping[str, str], raw_body: bytes) -> bool:
         """Verify inbound webhook authenticity using constant-time comparison."""
         ...

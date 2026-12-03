@@ -11,6 +11,7 @@ from app.core.config import Settings
 from app.database.session import DatabaseSessionManager
 from app.rag.protocols import EmbeddingProvider
 from app.rag.retriever import HybridRAGRetriever
+from app.services.escalation_notifier import EscalationWebhookNotifier
 from app.services.health_service import HealthService
 from app.services.message_engine import UnifiedMessageEngine
 
@@ -65,9 +66,20 @@ def get_channel_registry(request: Request) -> ChannelAdapterRegistry:
     return registry
 
 
+def get_escalation_notifier(request: Request) -> EscalationWebhookNotifier:
+    """Return EscalationWebhookNotifier singleton from app state."""
+    notifier: EscalationWebhookNotifier = request.app.state.escalation_notifier
+    return notifier
+
+
 def get_message_engine(
     session: AsyncSession = Depends(get_db_session),
     pipeline: SupportAIPipeline = Depends(get_ai_pipeline),
+    notifier: EscalationWebhookNotifier = Depends(get_escalation_notifier),
 ) -> UnifiedMessageEngine:
     """Construct request-scoped UnifiedMessageEngine."""
-    return UnifiedMessageEngine(session=session, pipeline=pipeline)
+    return UnifiedMessageEngine(
+        session=session,
+        pipeline=pipeline,
+        escalation_notifier=notifier,
+    )

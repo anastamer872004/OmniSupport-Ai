@@ -26,6 +26,15 @@ class GenericWebhookAdapter:
         """Generic webhooks return replies synchronously in HTTP responses."""
         return True
 
+    @property
+    def signature_enforced(self) -> bool:
+        """Return True when HMAC signature header is enforced."""
+        return bool(self._webhook_secret)
+
+    def missing_config(self) -> list[str]:
+        """Generic webhook needs no mandatory credentials (optional secret)."""
+        return []
+
     def verify_signature(self, headers: Mapping[str, str], raw_body: bytes) -> bool:
         """Verify X-Webhook-Signature HMAC-SHA256 header when configured."""
         if not self._webhook_secret:

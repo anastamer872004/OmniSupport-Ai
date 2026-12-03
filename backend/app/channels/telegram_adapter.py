@@ -37,6 +37,22 @@ class TelegramBotAdapter:
         """Return True when Telegram bot token is present and outbound mode enabled."""
         return bool(self._outbound_enabled and self._bot_token)
 
+    @property
+    def signature_enforced(self) -> bool:
+        """Return True when Telegram secret-token header verification is active."""
+        return bool(self._webhook_secret)
+
+    def missing_config(self) -> list[str]:
+        """List missing env vars required for live Telegram delivery."""
+        missing: list[str] = []
+        if not self._bot_token:
+            missing.append("TELEGRAM_BOT_TOKEN")
+        if not self._webhook_secret:
+            missing.append("TELEGRAM_WEBHOOK_SECRET")
+        if not self._outbound_enabled:
+            missing.append("OUTBOUND_DELIVERY_ENABLED=true")
+        return missing
+
     def verify_signature(self, headers: Mapping[str, str], raw_body: bytes) -> bool:
         """Verify X-Telegram-Bot-Api-Secret-Token header when configured."""
         _ = raw_body

@@ -25,6 +25,7 @@ from app.rag.embeddings import EmbeddingProviderFactory
 from app.rag.query_rewriter import ContextualQueryRewriter
 from app.rag.reranker import CrossSignalReranker
 from app.rag.retriever import HybridRAGRetriever
+from app.services.escalation_notifier import EscalationWebhookNotifier
 from app.services.health_service import HealthService
 from app.services.seed_service import DemoSeedService
 
@@ -90,6 +91,9 @@ def create_app(
     app.state.embedding_provider = embedding_provider
     app.state.rag_retriever = rag_retriever
     app.state.channel_registry = ChannelAdapterRegistry.from_settings(active_settings)
+    app.state.escalation_notifier = EscalationWebhookNotifier(
+        webhook_url=active_settings.n8n_escalation_webhook_url
+    )
     app.state.health_service = health_service
 
     app.add_middleware(

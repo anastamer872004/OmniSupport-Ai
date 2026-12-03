@@ -25,6 +25,8 @@ async def list_channels(
             channel=ChannelType.WEB_CHAT,
             webhook_path="/api/v1/chat/messages",
             live_outbound_enabled=True,
+            signature_enforced=False,
+            missing_config=[],
             mode="synchronous_web_chat",
         )
     ]
@@ -34,6 +36,8 @@ async def list_channels(
                 channel=adapter.channel_type,
                 webhook_path=f"/api/v1/webhooks/{adapter.channel_type.value}",
                 live_outbound_enabled=adapter.is_live_configured,
+                signature_enforced=adapter.signature_enforced,
+                missing_config=adapter.missing_config(),
                 mode="live" if adapter.is_live_configured else "simulated",
             )
         )

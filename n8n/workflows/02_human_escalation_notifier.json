@@ -1,5 +1,5 @@
 {
-  "name": "OmniSupport AI — 02 Human Escalation Notifier (Sub-Workflow)",
+  "name": "OmniSupport AI — 02 Human Escalation Notifier",
   "active": false,
   "settings": {
     "executionOrder": "v1",
@@ -17,16 +17,20 @@
   ],
   "nodes": [
     {
-      "id": "node-subworkflow-trigger",
-      "name": "Execute Workflow Trigger",
-      "type": "n8n-nodes-base.executeWorkflowTrigger",
-      "typeVersion": 1,
+      "id": "node-escalation-webhook",
+      "name": "OmniSupport Escalation Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
       "position": [220, 260],
-      "parameters": {}
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "omnisupport-escalation",
+        "responseMode": "lastNode"
+      }
     },
     {
       "id": "node-format-alert",
-      "name": "Format Human Handoff Payload",
+      "name": "Format Human Handoff Alert",
       "type": "n8n-nodes-base.set",
       "typeVersion": 3.4,
       "position": [480, 260],
@@ -36,37 +40,43 @@
             {
               "id": "assign-conv",
               "name": "conversation_id",
-              "value": "={{ $json.turns?.[0]?.conversation_id || '' }}",
+              "value": "={{ $json.body?.conversation_id || $json.conversation_id || '' }}",
               "type": "string"
             },
             {
               "id": "assign-esc",
               "name": "escalation_id",
-              "value": "={{ $json.turns?.[0]?.escalation_id || '' }}",
+              "value": "={{ $json.body?.escalation_id || $json.escalation_id || '' }}",
+              "type": "string"
+            },
+            {
+              "id": "assign-channel",
+              "name": "channel",
+              "value": "={{ $json.body?.channel || $json.channel || 'unknown' }}",
               "type": "string"
             },
             {
               "id": "assign-dialect",
               "name": "dialect",
-              "value": "={{ $json.turns?.[0]?.trace?.dialect || 'unknown' }}",
+              "value": "={{ $json.body?.dialect || $json.dialect || 'unknown' }}",
               "type": "string"
             },
             {
               "id": "assign-intent",
               "name": "intent",
-              "value": "={{ $json.turns?.[0]?.trace?.intent || 'unknown' }}",
+              "value": "={{ $json.body?.intent || $json.intent || 'unknown' }}",
               "type": "string"
             },
             {
-              "id": "assign-conf",
-              "name": "confidence",
-              "value": "={{ $json.turns?.[0]?.trace?.confidence ?? 0 }}",
-              "type": "number"
+              "id": "assign-reason",
+              "name": "reason",
+              "value": "={{ $json.body?.reason || $json.reason || 'escalation' }}",
+              "type": "string"
             },
             {
               "id": "assign-summary",
               "name": "alert_text",
-              "value": "={{ '[OmniSupport Escalation] Channel=' + ($json.channel || 'unknown') + ' | Dialect=' + ($json.turns?.[0]?.trace?.dialect || 'unknown') + ' | Intent=' + ($json.turns?.[0]?.trace?.intent || 'unknown') }}",
+              "value": "={{ '[OmniSupport Escalation] Channel=' + ($json.body?.channel || $json.channel || 'unknown') + ' | Dialect=' + ($json.body?.dialect || $json.dialect || 'unknown') + ' | Reason=' + ($json.body?.reason || $json.reason || 'human_handoff') + ' | Summary: ' + ($json.body?.summary || $json.summary || '') }}",
               "type": "string"
             }
           ]
@@ -87,7 +97,7 @@
         "url": "={{ $env.SUPPORT_ALERT_WEBHOOK_URL }}",
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ { text: $json.alert_text, conversation_id: $json.conversation_id, escalation_id: $json.escalation_id, dialect: $json.dialect, intent: $json.intent, confidence: $json.confidence } }}",
+        "jsonBody": "={{ { text: $json.alert_text, channel: $json.channel, conversation_id: $json.conversation_id, escalation_id: $json.escalation_id, dialect: $json.dialect, intent: $json.intent, reason: $json.reason } }}",
         "options": {
           "timeout": 10000
         }
@@ -95,18 +105,18 @@
     }
   ],
   "connections": {
-    "Execute Workflow Trigger": {
+    "OmniSupport Escalation Webhook": {
       "main": [
         [
           {
-            "node": "Format Human Handoff Payload",
+            "node": "Format Human Handoff Alert",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Format Human Handoff Payload": {
+    "Format Human Handoff Alert": {
       "main": [
         [
           {
