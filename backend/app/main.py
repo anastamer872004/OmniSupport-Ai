@@ -16,6 +16,7 @@ from app.ai.pipeline import SupportAIPipeline
 from app.ai.providers.factory import LLMProviderFactory
 from app.api.v1.router import api_v1_router
 from app.channels.registry import ChannelAdapterRegistry
+from app.channels.telegram_poller import TelegramPollingWorker
 from app.core.config import Settings, get_settings
 from app.core.constants import CORRELATION_ID_HEADER
 from app.core.exceptions import OmniSupportError, ResourceNotFoundError, TenantIsolationError
@@ -65,6 +66,21 @@ def create_app(
         llm_provider=primary_llm,
     )
 
+    channel_registry = ChannelAdapterRegistry.from_settings(active_settings)
+    escalation_notifier = EscalationWebhookNotifier(
+        webhook_url=active_settings.n8n_escalation_webhook_url
+    )
+    telegram_poller: TelegramPollingWorker | None = None
+    if active_settings.telegram_polling_enabled and active_settings.telegram_bot_token.strip():
+        telegram_poller = TelegramPollingWorker(
+            bot_token=active_settings.telegram_bot_token,
+            tenant_slug=active_settings.demo_tenant_slug,
+            adapter=channel_registry.get_telegram(),
+            db_manager=active_db,
+            pipeline=ai_pipeline,
+            escalation_notifier=escalation_notifier,
+        )
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         if seed_on_startup:
@@ -76,7 +92,11 @@ def create_app(
                     ).seed_demo_data(active_settings.demo_tenant_slug)
             except Exception as exc:
                 logger.warning("Startup demo seed skipped: %s", exc)
+        if telegram_poller is not None:
+            telegram_poller.start()
         yield
+        if telegram_poller is not None:
+            await telegram_poller.stop()
         if db_manager is None:
             await active_db.close()
 
@@ -90,10 +110,8 @@ def create_app(
     app.state.ai_pipeline = ai_pipeline
     app.state.embedding_provider = embedding_provider
     app.state.rag_retriever = rag_retriever
-    app.state.channel_registry = ChannelAdapterRegistry.from_settings(active_settings)
-    app.state.escalation_notifier = EscalationWebhookNotifier(
-        webhook_url=active_settings.n8n_escalation_webhook_url
-    )
+    app.state.channel_registry = channel_registry
+    app.state.escalation_notifier = escalation_notifier
     app.state.health_service = health_service
 
     app.add_middleware(

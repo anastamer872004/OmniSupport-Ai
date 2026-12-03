@@ -58,6 +58,13 @@ class ChannelAdapterRegistry:
             raise ResourceNotFoundError("Messenger adapter is unavailable.")
         return adapter
 
+    def get_telegram(self) -> TelegramBotAdapter:
+        """Return strongly typed Telegram adapter for long-polling worker."""
+        adapter = self.get(ChannelType.TELEGRAM)
+        if not isinstance(adapter, TelegramBotAdapter):
+            raise ResourceNotFoundError("Telegram adapter is unavailable.")
+        return adapter
+
     def list_all(self) -> list[ChannelAdapter]:
         """Return all registered channel adapters."""
         return list(self._adapters.values())

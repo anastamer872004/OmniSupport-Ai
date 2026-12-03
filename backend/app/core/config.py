@@ -51,6 +51,7 @@ class Settings(BaseSettings):
     meta_verify_token: str = Field(default="omnisupport_dev_verify_token")
     telegram_bot_token: str = Field(default="")
     telegram_webhook_secret: str = Field(default="")
+    telegram_polling_enabled: bool = Field(default=False)
     generic_webhook_secret: str = Field(default="")
     n8n_escalation_webhook_url: str = Field(default="")
 
