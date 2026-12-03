@@ -110,3 +110,9 @@ def test_telegram_and_generic_adapters_verify_tokens_and_parse_messages() -> Non
     unconfigured_wa = WhatsAppEvolutionAdapter()
     assert "EVOLUTION_API_KEY" in unconfigured_wa.missing_config()
     assert "OUTBOUND_DELIVERY_ENABLED=true" in unconfigured_wa.missing_config()
+
+    from app.core.logging import LogRedactor
+
+    redacted = LogRedactor.redact("GET https://api.telegram.org/bot123456789:SECRET_TOKEN_XYZ/getMe")
+    assert "SECRET_TOKEN_XYZ" not in redacted
+    assert "/bot[REDACTED_TOKEN]" in redacted
