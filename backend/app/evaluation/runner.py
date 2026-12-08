@@ -169,9 +169,7 @@ class EvaluationRunner:
                     recall_at_3=round(sum(r3_scores) / count, 4),
                     mrr=round(sum(mrr_scores) / count, 4),
                     ndcg_at_3=round(sum(ndcg_scores) / count, 4),
-                    unanswerable_false_positive_rate=round(
-                        fp_hits / max(1, len(unanswerable)), 4
-                    ),
+                    unanswerable_false_positive_rate=round(fp_hits / max(1, len(unanswerable)), 4),
                 )
             )
         return rows
@@ -254,9 +252,7 @@ class EvaluationRunner:
         return PipelineEvalSummary(
             total_cases=len(self._cases),
             dialect_accuracy=round(dialect_hits / max(1, len(self._cases)), 4),
-            intent_macro_f1=PipelineMetricsCalculator.macro_f1(
-                expected_intents, predicted_intents
-            ),
+            intent_macro_f1=PipelineMetricsCalculator.macro_f1(expected_intents, predicted_intents),
             citation_faithfulness=round(
                 sum(1 for ok in faithful_checks if ok) / max(1, len(faithful_checks)), 4
             ),

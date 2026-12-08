@@ -43,3 +43,31 @@ class ToolExecutionError(OmniSupportError):
 
     def __init__(self, message: str) -> None:
         super().__init__(message=message, error_code="tool_execution_error")
+
+
+class ConflictError(OmniSupportError):
+    """Raised on resource or scheduling conflicts such as double bookings."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message=message, error_code="conflict_error")
+
+
+class ValidationError(OmniSupportError):
+    """Raised when business-rule validation fails."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message=message, error_code="validation_error")
+
+
+class AuthenticationError(OmniSupportError):
+    """Raised when credentials or JWT tokens are invalid or missing."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message=message, error_code="authentication_error")
+
+
+class AuthorizationError(OmniSupportError):
+    """Raised when an authenticated user lacks role permissions."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message=message, error_code="authorization_error")

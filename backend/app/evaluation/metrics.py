@@ -62,9 +62,7 @@ class PipelineMetricsCalculator:
         return round(sum(f1_scores) / len(f1_scores), 4)
 
     @staticmethod
-    def binary_precision_recall(
-        expected: list[bool], predicted: list[bool]
-    ) -> tuple[float, float]:
+    def binary_precision_recall(expected: list[bool], predicted: list[bool]) -> tuple[float, float]:
         """Compute binary precision and recall for escalation or guardrail detection."""
         tp = sum(1 for e, p in zip(expected, predicted, strict=True) if e and p)
         fp = sum(1 for e, p in zip(expected, predicted, strict=True) if (not e) and p)

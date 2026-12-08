@@ -12,12 +12,13 @@ from app.rag.protocols import EmbeddingProvider
 from app.rag.seed_knowledge import KnowledgeSeedService
 from app.repositories.order_repository import OrderRepository
 from app.repositories.tenant_repository import TenantRepository
+from app.services.clinic_seed_service import ClinicSeedService
 
 logger = logging.getLogger(__name__)
 
 
 class DemoSeedService:
-    """Seeds reproducible NileMart tenant, sample orders, and multilingual KB corpus."""
+    """Seeds flagship NileSmile Dental Clinic and optional NileMart e-commerce demo data."""
 
     def __init__(
         self,
@@ -29,8 +30,12 @@ class DemoSeedService:
         self._orders = OrderRepository(session)
         self._embeddings = embedding_provider or DeterministicMultilingualEmbeddingProvider()
 
-    async def seed_demo_data(self, tenant_slug: str = "nile-mart") -> None:
-        """Idempotently provision the demo tenant and sample e-commerce orders."""
+    async def seed_demo_data(self, tenant_slug: str = "nile-dental") -> None:
+        """Idempotently provision the dental clinic template and optional e-commerce tenant."""
+        if tenant_slug == "nile-dental":
+            await ClinicSeedService(self._session, self._embeddings).seed_dental_clinic(tenant_slug)
+            return
+
         tenant = await self._tenants.get_or_create(
             slug=tenant_slug,
             name="NileMart E-Commerce & Logistics",

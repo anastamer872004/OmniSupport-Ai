@@ -10,10 +10,24 @@ from app.core.constants import EscalationStatus
 from app.core.exceptions import ResourceNotFoundError
 from app.repositories.tenant_repository import TenantRepository
 from app.schemas.conversation import EscalationDTO
+from app.schemas.crm import ClinicAnalyticsDTO
 from app.schemas.webhook import AnalyticsOverviewDTO, EscalationUpdateRequest
 from app.services.analytics_service import AnalyticsService
+from app.services.clinic_analytics_service import ClinicAnalyticsService
 
 router = APIRouter(tags=["Analytics & Escalations"])
+
+
+@router.get("/analytics/clinic-overview", response_model=ClinicAnalyticsDTO)
+async def get_clinic_analytics_overview(
+    tenant_slug: str = Query(default="nile-dental", min_length=2, max_length=64),
+    session: AsyncSession = Depends(get_db_session),
+) -> ClinicAnalyticsDTO:
+    """Return full Clinic Manager KPIs, conversion funnel, service revenue, and trends."""
+    tenant = await TenantRepository(session).get_by_slug(tenant_slug)
+    if tenant is None:
+        raise ResourceNotFoundError(f"Tenant '{tenant_slug}' was not found.")
+    return await ClinicAnalyticsService(session).get_clinic_overview(tenant.id, tenant.slug)
 
 
 @router.get("/analytics/overview", response_model=AnalyticsOverviewDTO)

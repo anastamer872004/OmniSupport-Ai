@@ -37,9 +37,7 @@ class WhatsAppEvolutionAdapter:
     @property
     def is_live_configured(self) -> bool:
         """Return True only when Evolution credentials exist and outbound mode is enabled."""
-        return bool(
-            self._outbound_enabled and self._api_url and self._api_key and self._instance
-        )
+        return bool(self._outbound_enabled and self._api_url and self._api_key and self._instance)
 
     @property
     def signature_enforced(self) -> bool:

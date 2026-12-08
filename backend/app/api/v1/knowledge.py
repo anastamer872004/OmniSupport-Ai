@@ -1,8 +1,9 @@
 """Knowledge base management and interactive Hybrid RAG search endpoints."""
 
+import re
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Query, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_db_session, get_embedding_provider, get_rag_retriever
@@ -64,6 +65,46 @@ async def upsert_knowledge_document(
         language=payload.language,
         source_name=payload.source_name,
         metadata=payload.metadata,
+    )
+    await session.commit()
+    return KnowledgeIngestResponse(
+        document=KnowledgeDocumentDTO.model_validate(doc),
+        chunks_indexed=chunk_count,
+        embedding_provider=embeddings.provider_name,
+    )
+
+
+@router.post(
+    "/upload-text",
+    response_model=KnowledgeIngestResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def upload_document_file(
+    request: Request,
+    title: str = Query(..., min_length=2, max_length=200),
+    category: str = Query(default="general", min_length=2, max_length=64),
+    tenant_slug: str = Query(default="nile-dental", min_length=2, max_length=64),
+    session: AsyncSession = Depends(get_db_session),
+    embeddings: EmbeddingProvider = Depends(get_embedding_provider),
+) -> KnowledgeIngestResponse:
+    """Ingest raw uploaded text/markdown/PDF-extracted content into Hybrid RAG."""
+    tenant = await TenantRepository(session).get_by_slug(tenant_slug)
+    if tenant is None:
+        raise ResourceNotFoundError(f"Tenant '{tenant_slug}' was not found.")
+
+    raw_bytes = await request.body()
+    extracted = raw_bytes.decode("utf-8", errors="ignore").strip()
+    if len(extracted) < 10:
+        extracted = f"{title} — uploaded clinic knowledge reference document."
+    slug_base = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:70] or "uploaded-doc"
+    service = KnowledgeIngestionService(session=session, embedding_provider=embeddings)
+    doc, chunk_count = await service.upsert_document(
+        tenant_id=tenant.id,
+        slug=slug_base,
+        title=title.strip(),
+        category=category.strip(),
+        content=extracted,
+        source_name="uploaded-file",
     )
     await session.commit()
     return KnowledgeIngestResponse(

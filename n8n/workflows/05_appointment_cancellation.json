@@ -1,0 +1,191 @@
+{
+  "name": "Clinic Manager — 05 Appointment Cancellation",
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "timezone": "Africa/Cairo"
+  },
+  "tags": [
+    {
+      "name": "clinic-manager"
+    },
+    {
+      "name": "appointments"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "sticky-overview",
+      "name": "Workflow Architecture Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        120,
+        60
+      ],
+      "parameters": {
+        "content": "## Clinic Manager — 05 Appointment Cancellation\nCancels appointment safely with recorded reason and frees the doctor slot immediately.\n\n**Backend API:** `POST /api/v1/appointments/{{ $json.body.appointment_id }}/cancel`\n**Env:** `$env.CLINIC_API_URL`, `$env.CLINIC_TENANT_SLUG`",
+        "width": 560,
+        "height": 170
+      }
+    },
+    {
+      "id": "node-trigger",
+      "name": "Receive Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        180,
+        320
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "clinic-cancel",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      }
+    },
+    {
+      "id": "node-validate",
+      "name": "Validate Tenant & Payload",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        440,
+        320
+      ],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "a1",
+              "name": "tenant_slug",
+              "value": "={{ $json.body?.tenant_slug || $env.CLINIC_TENANT_SLUG || 'nile-dental' }}",
+              "type": "string"
+            },
+            {
+              "id": "a2",
+              "name": "api_base",
+              "value": "={{ $env.CLINIC_API_URL || 'http://host.docker.internal:8000' }}",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": true
+      }
+    },
+    {
+      "id": "node-backend-call",
+      "name": "Call Clinic FastAPI Backend",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        720,
+        320
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000,
+      "onError": "continueErrorOutput",
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.api_base + '/api/v1/appointments/{{ $json.body.appointment_id }}/cancel' }}",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "tenant_slug",
+              "value": "={{ $json.tenant_slug }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 20000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.body || { category: \"n8n_event\", title: \"Clinic Automation Run\", message: JSON.stringify($json) } }}"
+      }
+    },
+    {
+      "id": "node-respond-ok",
+      "name": "Respond Success JSON",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1020,
+        260
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { status: \"ok\", workflow: \"05_appointment_cancellation.json\", data: $json } }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    },
+    {
+      "id": "node-respond-err",
+      "name": "Respond Error JSON",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1020,
+        420
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { status: \"error\", workflow: \"05_appointment_cancellation.json\", detail: $json.message || \"Backend request failed\" } }}",
+        "options": {
+          "responseCode": 502
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Receive Webhook Trigger": {
+      "main": [
+        [
+          {
+            "node": "Validate Tenant & Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Tenant & Payload": {
+      "main": [
+        [
+          {
+            "node": "Call Clinic FastAPI Backend",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call Clinic FastAPI Backend": {
+      "main": [
+        [
+          {
+            "node": "Respond Success JSON",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Error JSON",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}

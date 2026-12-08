@@ -27,6 +27,9 @@ class ClassificationResult(BaseModel):
     urgency: UrgencyLevel
     confidence: float = Field(ge=0.0, le=1.0)
     extracted_order_number: str | None = None
+    extracted_booking_code: str | None = None
+    extracted_service_hint: str | None = None
+    extracted_staff_hint: str | None = None
     requires_human: bool = False
 
 

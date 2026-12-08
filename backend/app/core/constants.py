@@ -41,8 +41,21 @@ class DialectCode(StrEnum):
 
 
 class IntentType(StrEnum):
-    """Customer support intent taxonomy for routing and tool selection."""
+    """Customer support & clinic booking intent taxonomy for routing and tool selection."""
 
+    # Clinic & Appointment Booking Intents
+    BOOK_APPOINTMENT = "book_appointment"
+    CHECK_AVAILABILITY = "check_availability"
+    RESCHEDULE_APPOINTMENT = "reschedule_appointment"
+    CANCEL_APPOINTMENT = "cancel_appointment"
+    SERVICE_INQUIRY = "service_inquiry"
+    STAFF_INQUIRY = "staff_inquiry"
+    PRICE_OBJECTION = "price_objection"
+    CLINIC_INFO = "clinic_info"
+    MEDICAL_CLINICAL = "medical_clinical"
+    FEEDBACK_REVIEW = "feedback_review"
+
+    # Legacy E-Commerce & General Intents (multi-template support)
     ORDER_STATUS = "order_status"
     RETURN_REFUND = "return_refund"
     SHIPPING_INQUIRY = "shipping_inquiry"
@@ -97,3 +110,104 @@ class OrderStatus(StrEnum):
     DELIVERED = "delivered"
     CANCELLED = "cancelled"
     RETURNED = "returned"
+
+
+class BusinessType(StrEnum):
+    """Supported multi-tenant business vertical templates."""
+
+    DENTAL_CLINIC = "dental_clinic"
+    MEDICAL_CLINIC = "medical_clinic"
+    BEAUTY_CENTER = "beauty_center"
+    GYM = "gym"
+    RESTAURANT = "restaurant"
+    ECOMMERCE = "ecommerce"
+    SERVICE_BUSINESS = "service_business"
+
+
+class UserRole(StrEnum):
+    """Role-based access control levels inside a tenant."""
+
+    OWNER = "owner"
+    ADMIN = "admin"
+    DOCTOR = "doctor"
+    RECEPTIONIST = "receptionist"
+    VIEWER = "viewer"
+
+
+class AppointmentStatus(StrEnum):
+    """Appointment lifecycle states."""
+
+    PENDING = "pending"
+    CONFIRMED = "confirmed"
+    COMPLETED = "completed"
+    CANCELLED = "cancelled"
+    NO_SHOW = "no_show"
+
+
+class CustomerLifecycleStatus(StrEnum):
+    """CRM customer funnel segmentation states."""
+
+    LEAD = "lead"
+    PROSPECT = "prospect"
+    PATIENT = "patient"
+    VIP = "vip"
+    INACTIVE = "inactive"
+
+
+class FollowUpType(StrEnum):
+    """Automated follow-up campaign categories."""
+
+    APPOINTMENT_REMINDER = "appointment_reminder"
+    LEAD_FOLLOWUP = "lead_followup"
+    POST_VISIT_FEEDBACK = "post_visit_feedback"
+    REVIEW_REQUEST = "review_request"
+
+
+class FollowUpStatus(StrEnum):
+    """Execution status of a scheduled follow-up task."""
+
+    SCHEDULED = "scheduled"
+    SENT = "sent"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+class WorkflowExecutionStatus(StrEnum):
+    """Execution outcome recorded for n8n workflow runs."""
+
+    RUNNING = "running"
+    SUCCESS = "success"
+    FAILED = "failed"
+
+
+class NotificationSeverity(StrEnum):
+    """Alert severity for business owner notifications."""
+
+    INFO = "info"
+    WARNING = "warning"
+    CRITICAL = "critical"
+
+
+ACTIVE_APPOINTMENT_STATUSES: frozenset[str] = frozenset(
+    {AppointmentStatus.PENDING.value, AppointmentStatus.CONFIRMED.value}
+)
+
+CLINIC_AGENT_TOOL_NAMES: tuple[str, ...] = (
+    "get_business_info",
+    "get_services",
+    "get_staff",
+    "check_availability",
+    "create_appointment",
+    "get_appointments",
+    "reschedule_appointment",
+    "cancel_appointment",
+    "get_customer_profile",
+    "update_customer_profile",
+    "search_knowledge_base",
+    "save_customer_note",
+    "create_followup",
+    "send_review_request",
+    "escalate_to_human",
+    "notify_business_owner",
+)

@@ -150,6 +150,24 @@ export interface HealthResponseDTO {
   components: ComponentHealthDTO[];
 }
 
+export interface ConversationSummaryDTO {
+  id: string;
+  customer_id: string;
+  channel: ChannelType;
+  status: "open" | "escalated" | "resolved";
+  detected_dialect: "ar-EG" | "ar-MSA" | "en";
+  last_intent: string | null;
+  summary: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ConversationDetailDTO extends ConversationSummaryDTO {
+  messages: MessageDTO[];
+  escalations: EscalationDTO[];
+  traces: AITraceDTO[];
+}
+
 export interface AnalyticsOverviewDTO {
   tenant_slug: string;
   total_conversations: number;

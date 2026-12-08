@@ -19,8 +19,17 @@ from app.channels.registry import ChannelAdapterRegistry
 from app.channels.telegram_poller import TelegramPollingWorker
 from app.core.config import Settings, get_settings
 from app.core.constants import CORRELATION_ID_HEADER
-from app.core.exceptions import OmniSupportError, ResourceNotFoundError, TenantIsolationError
+from app.core.exceptions import (
+    AuthenticationError,
+    AuthorizationError,
+    ConflictError,
+    OmniSupportError,
+    ResourceNotFoundError,
+    TenantIsolationError,
+    ValidationError,
+)
 from app.core.logging import LoggingConfigurator, correlation_id_ctx
+from app.core.security import JWTTokenService, SlidingWindowRateLimiter
 from app.database.session import DatabaseSessionManager
 from app.rag.embeddings import EmbeddingProviderFactory
 from app.rag.query_rewriter import ContextualQueryRewriter
@@ -102,7 +111,7 @@ def create_app(
 
     app = FastAPI(
         title=active_settings.app_name,
-        version="0.2.0",
+        version="1.0.0",
         lifespan=lifespan,
     )
     app.state.settings = active_settings
@@ -113,6 +122,14 @@ def create_app(
     app.state.channel_registry = channel_registry
     app.state.escalation_notifier = escalation_notifier
     app.state.health_service = health_service
+    app.state.jwt_service = JWTTokenService(
+        secret=active_settings.jwt_secret,
+        expire_minutes=active_settings.jwt_expire_minutes,
+    )
+    app.state.rate_limiter = SlidingWindowRateLimiter(
+        max_requests=active_settings.rate_limit_per_minute,
+        window_seconds=60,
+    )
 
     app.add_middleware(
         CORSMiddleware,
@@ -128,13 +145,20 @@ def create_app(
 
 
 def _register_middleware(app: FastAPI) -> None:
-    """Attach correlation ID propagation middleware to every HTTP request."""
+    """Attach correlation ID propagation and sliding-window rate limiting middleware."""
 
     @app.middleware("http")
     async def correlation_id_middleware(
         request: Request,
         call_next: Callable[[Request], Awaitable[Response]],
     ) -> Response:
+        client_host = request.client.host if request.client else "unknown"
+        limiter: SlidingWindowRateLimiter = request.app.state.rate_limiter
+        if request.app.state.settings.app_env != "test" and not limiter.allow(client_host):
+            return JSONResponse(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                content={"error": "rate_limit_exceeded", "detail": "Too many requests."},
+            )
         correlation_id = request.headers.get(CORRELATION_ID_HEADER) or str(uuid4())
         token = correlation_id_ctx.set(correlation_id)
         try:
@@ -147,6 +171,34 @@ def _register_middleware(app: FastAPI) -> None:
 
 def _register_exception_handlers(app: FastAPI) -> None:
     """Map domain exceptions to clean, structured HTTP error responses."""
+
+    @app.exception_handler(AuthenticationError)
+    async def handle_auth_error(_request: Request, exc: AuthenticationError) -> JSONResponse:
+        return JSONResponse(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            content={"error": exc.error_code, "detail": exc.message},
+        )
+
+    @app.exception_handler(AuthorizationError)
+    async def handle_forbidden(_request: Request, exc: AuthorizationError) -> JSONResponse:
+        return JSONResponse(
+            status_code=status.HTTP_403_FORBIDDEN,
+            content={"error": exc.error_code, "detail": exc.message},
+        )
+
+    @app.exception_handler(ConflictError)
+    async def handle_conflict(_request: Request, exc: ConflictError) -> JSONResponse:
+        return JSONResponse(
+            status_code=status.HTTP_409_CONFLICT,
+            content={"error": exc.error_code, "detail": exc.message},
+        )
+
+    @app.exception_handler(ValidationError)
+    async def handle_validation(_request: Request, exc: ValidationError) -> JSONResponse:
+        return JSONResponse(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            content={"error": exc.error_code, "detail": exc.message},
+        )
 
     @app.exception_handler(ResourceNotFoundError)
     async def handle_not_found(_request: Request, exc: ResourceNotFoundError) -> JSONResponse:

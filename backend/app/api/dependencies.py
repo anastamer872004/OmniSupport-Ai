@@ -1,19 +1,61 @@
 """FastAPI dependency providers resolved from application state."""
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 
-from fastapi import Depends, Request
+from fastapi import Depends, Header, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.pipeline import SupportAIPipeline
 from app.channels.registry import ChannelAdapterRegistry
 from app.core.config import Settings
+from app.core.exceptions import AuthenticationError
+from app.core.security import AuthenticatedPrincipal, JWTTokenService, RBACEnforcer
 from app.database.session import DatabaseSessionManager
 from app.rag.protocols import EmbeddingProvider
 from app.rag.retriever import HybridRAGRetriever
 from app.services.escalation_notifier import EscalationWebhookNotifier
 from app.services.health_service import HealthService
 from app.services.message_engine import UnifiedMessageEngine
+
+
+def get_jwt_service(request: Request) -> JWTTokenService:
+    """Return JWTTokenService singleton stored on FastAPI app state."""
+    service: JWTTokenService = request.app.state.jwt_service
+    return service
+
+
+def get_optional_principal(
+    authorization: str | None = Header(default=None),
+    jwt_service: JWTTokenService = Depends(get_jwt_service),
+) -> AuthenticatedPrincipal | None:
+    """Extract authenticated principal from Bearer token if supplied."""
+    if not authorization or not authorization.lower().startswith("bearer "):
+        return None
+    token = authorization[7:].strip()
+    if not token:
+        return None
+    return jwt_service.decode_token(token)
+
+
+def get_current_principal(
+    principal: AuthenticatedPrincipal | None = Depends(get_optional_principal),
+) -> AuthenticatedPrincipal:
+    """Require a valid JWT Bearer token on protected endpoints."""
+    if principal is None:
+        raise AuthenticationError("Authentication required. Provide a Bearer token.")
+    return principal
+
+
+def require_permission(permission: str) -> Callable[..., AuthenticatedPrincipal]:
+    """Dependency factory enforcing RBAC permission on authenticated endpoints."""
+
+    def _checker(
+        principal: AuthenticatedPrincipal = Depends(get_current_principal),
+    ) -> AuthenticatedPrincipal:
+        RBACEnforcer.require_permission(principal, permission)
+        return principal
+
+    return _checker
 
 
 def get_app_settings(request: Request) -> Settings:

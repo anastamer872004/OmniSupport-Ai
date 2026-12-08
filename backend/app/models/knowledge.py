@@ -23,9 +23,7 @@ class KnowledgeDocument(UUIDPrimaryKeyMixin, TenantScopedMixin, TimestampMixin, 
     """Tenant-scoped knowledge base source document."""
 
     __tablename__ = "knowledge_documents"
-    __table_args__ = (
-        UniqueConstraint("tenant_id", "slug", name="uq_kb_doc_tenant_slug"),
-    )
+    __table_args__ = (UniqueConstraint("tenant_id", "slug", name="uq_kb_doc_tenant_slug"),)
 
     slug: Mapped[str] = mapped_column(String(96), nullable=False, index=True)
     title: Mapped[str] = mapped_column(String(200), nullable=False)

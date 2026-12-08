@@ -2,11 +2,18 @@
 
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, status
+from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_db_session
-from app.core.constants import DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT
+from app.core.constants import (
+    DEFAULT_PAGE_LIMIT,
+    MAX_PAGE_LIMIT,
+    ChannelType,
+    ConversationStatus,
+    MessageRole,
+)
 from app.core.exceptions import ResourceNotFoundError
 from app.repositories.conversation_repository import ConversationRepository
 from app.repositories.message_repository import MessageRepository
@@ -21,6 +28,13 @@ from app.schemas.message import MessageDTO
 from app.services.message_engine import UnifiedMessageEngine
 
 router = APIRouter(prefix="/conversations", tags=["Conversations"])
+
+
+class HumanAgentReplyRequest(BaseModel):
+    """Reply sent directly by clinic reception or human agent during takeover."""
+
+    content: str = Field(min_length=1, max_length=4000)
+    agent_name: str = Field(default="Clinic Reception", max_length=128)
 
 
 @router.get("", response_model=list[ConversationSummaryDTO])
@@ -88,3 +102,75 @@ async def list_conversation_traces(
 
     traces = await MessageRepository(session).list_traces(tenant.id, conversation.id)
     return [UnifiedMessageEngine.trace_to_dto(t) for t in traces]
+
+
+@router.post(
+    "/{conversation_id}/reply",
+    response_model=MessageDTO,
+    status_code=status.HTTP_201_CREATED,
+)
+async def send_human_reply(
+    conversation_id: UUID,
+    payload: HumanAgentReplyRequest,
+    tenant_slug: str = Query(default="nile-dental", min_length=2, max_length=64),
+    session: AsyncSession = Depends(get_db_session),
+) -> MessageDTO:
+    """Send a manual reply from a clinic human agent inside a live conversation."""
+    tenant = await TenantRepository(session).get_by_slug(tenant_slug)
+    if tenant is None:
+        raise ResourceNotFoundError(f"Tenant '{tenant_slug}' was not found.")
+
+    conversation = await ConversationRepository(session).get_by_id(tenant.id, conversation_id)
+    if conversation is None:
+        raise ResourceNotFoundError(f"Conversation '{conversation_id}' not found.")
+
+    msg = await MessageRepository(session).create_message(
+        tenant_id=tenant.id,
+        conversation_id=conversation.id,
+        role=MessageRole.HUMAN_AGENT,
+        channel=ChannelType(conversation.channel),
+        content=payload.content.strip(),
+        metadata={"agent_name": payload.agent_name},
+    )
+    await session.commit()
+    return MessageDTO.model_validate(msg)
+
+
+@router.post("/{conversation_id}/takeover", response_model=ConversationSummaryDTO)
+async def takeover_conversation(
+    conversation_id: UUID,
+    tenant_slug: str = Query(default="nile-dental", min_length=2, max_length=64),
+    session: AsyncSession = Depends(get_db_session),
+) -> ConversationSummaryDTO:
+    """Switch a conversation to human takeover (escalated) mode."""
+    tenant = await TenantRepository(session).get_by_slug(tenant_slug)
+    if tenant is None:
+        raise ResourceNotFoundError(f"Tenant '{tenant_slug}' was not found.")
+
+    conversation = await ConversationRepository(session).get_by_id(tenant.id, conversation_id)
+    if conversation is None:
+        raise ResourceNotFoundError(f"Conversation '{conversation_id}' not found.")
+
+    conversation.status = ConversationStatus.ESCALATED.value
+    await session.commit()
+    return ConversationSummaryDTO.model_validate(conversation)
+
+
+@router.post("/{conversation_id}/release", response_model=ConversationSummaryDTO)
+async def release_conversation_to_ai(
+    conversation_id: UUID,
+    tenant_slug: str = Query(default="nile-dental", min_length=2, max_length=64),
+    session: AsyncSession = Depends(get_db_session),
+) -> ConversationSummaryDTO:
+    """Release a conversation back to active AI handling."""
+    tenant = await TenantRepository(session).get_by_slug(tenant_slug)
+    if tenant is None:
+        raise ResourceNotFoundError(f"Tenant '{tenant_slug}' was not found.")
+
+    conversation = await ConversationRepository(session).get_by_id(tenant.id, conversation_id)
+    if conversation is None:
+        raise ResourceNotFoundError(f"Conversation '{conversation_id}' not found.")
+
+    conversation.status = ConversationStatus.OPEN.value
+    await session.commit()
+    return ConversationSummaryDTO.model_validate(conversation)

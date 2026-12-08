@@ -1,8 +1,9 @@
-"""Observable multi-stage AI customer support pipeline with Hybrid RAG & citations."""
+"""Observable multi-stage AI Clinic & Support pipeline with 16 tools and Hybrid RAG."""
 
 import logging
 import time
 from dataclasses import dataclass
+from typing import Any
 from uuid import UUID
 
 from app.ai.classifier import DialectAndIntentClassifier
@@ -29,13 +30,15 @@ from app.schemas.ai import (
 
 logger = logging.getLogger(__name__)
 
-SYSTEM_PROMPT = (
-    "You are OmniSupport AI for NileMart E-Commerce & Logistics. "
-    "Reply concisely in the customer's exact dialect "
+DEFAULT_SYSTEM_PROMPT = (
+    "You are Noor, the AI Clinic Coordinator & Business Assistant for NileSmile Dental Clinic. "
+    "Reply concisely and warmly in the customer's exact dialect "
     "(Egyptian Arabic ar-EG, MSA ar-MSA, or English). "
-    "Ground all policy answers strictly in verified Knowledge Base evidence and cite inline "
-    "as [source:<slug>]. Ground order/return answers strictly in verified tool outputs. "
-    "Never invent policies, citations, or order statuses."
+    "Ground all policies, prices, services, doctors, and availability strictly in verified "
+    "tool outputs and Knowledge Base evidence, citing KB answers inline as [source:<slug>]. "
+    "Handle price objections with empathy, verified clinical value, and 0% installments without "
+    "ever inventing discounts. NEVER diagnose medical conditions or prescribe medications — "
+    "escalate clinical questions immediately to a qualified dentist."
 )
 
 
@@ -51,7 +54,7 @@ class PipelineExecutionResult:
 
 
 class SupportAIPipeline:
-    """Orchestrates guardrails, classification, memory, Hybrid RAG, tools, LLM, and handoff."""
+    """Orchestrates guardrails, classification, memory, 16 tools, Hybrid RAG, LLM, and handoff."""
 
     def __init__(
         self,
@@ -81,6 +84,7 @@ class SupportAIPipeline:
         history_messages: list[Message],
         tool_registry: SupportToolRegistry,
         knowledge_repo: KnowledgeRepository | None = None,
+        ai_config: dict[str, Any] | None = None,
     ) -> PipelineExecutionResult:
         """Execute all pipeline stages and return response with full X-Ray trace."""
         pipeline_start = time.perf_counter()
@@ -138,10 +142,19 @@ class SupportAIPipeline:
             classification=classification,
             tool_calls=tool_calls,
             retrieved_chunks=retrieved_chunks,
+            ai_config=ai_config,
         )
         timings.append(StageTiming(stage="llm_generation", latency_ms=self._elapsed_ms(t5)))
 
-        escalated, escalation_reason = self._evaluate_escalation(classification, llm_response)
+        threshold = float(
+            (ai_config or {}).get(
+                "escalation_confidence_threshold",
+                self._settings.escalation_confidence_threshold,
+            )
+        )
+        escalated, escalation_reason = self._evaluate_escalation(
+            classification, llm_response, threshold
+        )
         trace = AITraceDTO(
             provider=llm_response.provider,
             model=llm_response.model,
@@ -196,25 +209,81 @@ class SupportAIPipeline:
         customer_external_id: str,
         tool_registry: SupportToolRegistry,
     ) -> list[ToolCallRecord]:
-        """Run deterministic e-commerce tools when intent and order ID are present."""
-        if not classification.extracted_order_number:
-            return []
-
-        args = {"order_number": classification.extracted_order_number}
+        """Dispatch verified clinic or e-commerce tools strictly by detected intent."""
         records: list[ToolCallRecord] = []
-        if classification.intent in {IntentType.ORDER_STATUS, IntentType.RETURN_REFUND}:
+        intent = classification.intent
+
+        # Legacy e-commerce order lookup when order number is extracted
+        if classification.extracted_order_number:
+            args = {"order_number": classification.extracted_order_number}
+            if intent in {IntentType.ORDER_STATUS, IntentType.RETURN_REFUND}:
+                records.append(
+                    await tool_registry.run(
+                        "lookup_order_status", tenant_id, customer_external_id, args
+                    )
+                )
+            if intent == IntentType.RETURN_REFUND:
+                records.append(
+                    await tool_registry.run(
+                        "check_return_eligibility", tenant_id, customer_external_id, args
+                    )
+                )
+            return records
+
+        # Clinic & Business Automation Tool Routing
+        if intent == IntentType.CLINIC_INFO:
+            records.append(
+                await tool_registry.run("get_business_info", tenant_id, customer_external_id, {})
+            )
+        elif intent in {IntentType.SERVICE_INQUIRY, IntentType.PRICE_OBJECTION}:
+            svc_args: dict[str, Any] = {}
+            if classification.extracted_service_hint:
+                svc_args["query"] = classification.extracted_service_hint
+            records.append(
+                await tool_registry.run("get_services", tenant_id, customer_external_id, svc_args)
+            )
+            if intent == IntentType.PRICE_OBJECTION:
+                records.append(
+                    await tool_registry.run(
+                        "get_business_info", tenant_id, customer_external_id, {}
+                    )
+                )
+        elif intent == IntentType.STAFF_INQUIRY:
+            staff_args: dict[str, Any] = {}
+            if classification.extracted_staff_hint:
+                staff_args["specialty"] = classification.extracted_staff_hint
+            records.append(
+                await tool_registry.run("get_staff", tenant_id, customer_external_id, staff_args)
+            )
+        elif intent in {IntentType.BOOK_APPOINTMENT, IntentType.CHECK_AVAILABILITY}:
+            avail_args: dict[str, Any] = {}
+            if classification.extracted_service_hint:
+                avail_args["service_query"] = classification.extracted_service_hint
+            if classification.extracted_staff_hint:
+                avail_args["staff_query"] = classification.extracted_staff_hint
+            records.append(
+                await tool_registry.run("get_customer_profile", tenant_id, customer_external_id, {})
+            )
             records.append(
                 await tool_registry.run(
-                    "lookup_order_status", tenant_id, customer_external_id, args
+                    "check_availability", tenant_id, customer_external_id, avail_args
                 )
             )
-        if classification.intent == IntentType.RETURN_REFUND:
+        elif intent in {IntentType.RESCHEDULE_APPOINTMENT, IntentType.CANCEL_APPOINTMENT}:
+            appt_args: dict[str, Any] = {}
+            if classification.extracted_booking_code:
+                appt_args["booking_code"] = classification.extracted_booking_code
             records.append(
                 await tool_registry.run(
-                    "check_return_eligibility", tenant_id, customer_external_id, args
+                    "get_appointments", tenant_id, customer_external_id, appt_args
                 )
             )
-        return records
+        elif intent == IntentType.FEEDBACK_REVIEW:
+            records.append(
+                await tool_registry.run("get_business_info", tenant_id, customer_external_id, {})
+            )
+
+        return [r for r in records if r.output.get("error") != "unknown_tool"]
 
     async def _call_llm_with_fallback(
         self,
@@ -223,15 +292,19 @@ class SupportAIPipeline:
         classification: ClassificationResult,
         tool_calls: list[ToolCallRecord],
         retrieved_chunks: list[RetrievedChunk],
+        ai_config: dict[str, Any] | None = None,
     ) -> LLMResponse:
-        """Select model tier by urgency and fall back gracefully on provider failure."""
+        """Select model tier by urgency and apply tenant custom system instructions."""
+        system_prompt = str((ai_config or {}).get("system_instructions") or DEFAULT_SYSTEM_PROMPT)
         model_override = (
             self._settings.gemini_reasoning_model
             if classification.urgency in {UrgencyLevel.HIGH, UrgencyLevel.CRITICAL}
-            else self._settings.gemini_fast_model
+            else str(
+                (ai_config or {}).get("llm_model_preference") or self._settings.gemini_fast_model
+            )
         )
         request = LLMRequest(
-            system_prompt=SYSTEM_PROMPT,
+            system_prompt=system_prompt,
             user_message=sanitized_text,
             history=history,
             dialect=classification.dialect,
@@ -248,14 +321,17 @@ class SupportAIPipeline:
             logger.warning("Primary LLM failed (%s); falling back to mock provider.", exc.message)
             return await self._fallback_provider.generate(request)
 
+    @staticmethod
     def _evaluate_escalation(
-        self, classification: ClassificationResult, response: LLMResponse
+        classification: ClassificationResult,
+        response: LLMResponse,
+        threshold: float,
     ) -> tuple[bool, str | None]:
-        """Decide whether low confidence warrants automatic human escalation."""
-        if response.confidence < self._settings.escalation_confidence_threshold:
+        """Decide whether low confidence or critical urgency warrants human handoff."""
+        if response.confidence < threshold:
             return True, f"low_confidence_{response.confidence:.2f}"
         if classification.urgency == UrgencyLevel.CRITICAL:
-            return True, "critical_urgency"
+            return True, "critical_clinical_urgency"
         return False, None
 
     def _build_guardrail_block(
@@ -298,12 +374,21 @@ class SupportAIPipeline:
         timings: list[StageTiming],
         started: float,
     ) -> PipelineExecutionResult:
-        """Acknowledge immediate human escalation in the customer's dialect."""
-        reply = self._localize_handoff(classification.dialect)
+        """Acknowledge immediate human or clinical doctor escalation in patient's dialect."""
+        is_clinical = classification.intent == IntentType.MEDICAL_CLINICAL
+        reply = (
+            self._localize_clinical_handoff(classification.dialect)
+            if is_clinical
+            else self._localize_handoff(classification.dialect)
+        )
         reason = (
-            "customer_requested_human"
-            if classification.intent == IntentType.HUMAN_ESCALATION
-            else "sensitive_complaint_escalation"
+            "clinical_medical_safety_escalation"
+            if is_clinical
+            else (
+                "customer_requested_human"
+                if classification.intent == IntentType.HUMAN_ESCALATION
+                else "sensitive_complaint_escalation"
+            )
         )
         trace = AITraceDTO(
             provider="router",
@@ -333,7 +418,6 @@ class SupportAIPipeline:
 
     @staticmethod
     def _to_citations(chunks: list[RetrievedChunk]) -> list[CitationDTO]:
-        """Convert retrieved knowledge chunks into serializable citation DTOs."""
         return [
             CitationDTO(
                 chunk_id=chunk.chunk_id,
@@ -351,41 +435,55 @@ class SupportAIPipeline:
 
     @staticmethod
     def _localize_refusal(dialect: DialectCode) -> str:
-        """Return localized refusal when prompt injection is detected."""
         if dialect == DialectCode.EGYPTIAN_ARABIC:
             return (
                 "آسف، مقدرش أنفذ الطلب ده. "
-                "أقدر أساعدك بس في استفسارات الطلبات، الشحن، والاسترجاع في NileMart."
+                "أقدر أساعدك في المواعيد، الخدمات، والاستفسارات المعتمدة فقط."
             )
         if dialect == DialectCode.MSA_ARABIC:
             return (
                 "عذراً، لا يمكنني تنفيذ هذا الطلب. "
-                "يمكنني مساعدتك فقط في استفسارات الطلبات والشحن والإرجاع."
+                "يمكنني مساعدتك فقط في المواعيد والخدمات والاستفسارات."
             )
         return (
             "I cannot process that request. "
-            "I can only assist with NileMart orders, shipping, and returns."
+            "I can only assist with verified appointments, services, and support inquiries."
+        )
+
+    @staticmethod
+    def _localize_clinical_handoff(dialect: DialectCode) -> str:
+        if dialect == DialectCode.EGYPTIAN_ARABIC:
+            return (
+                "سلامتك! حرصاً على سلامتك الطبية، مقدرش أقدم تشخيص أو أوصف أدوية. "
+                "حولت رسالتك فوراً للطبيب المختص وفريق الاستقبال للتواصل معاك وترتيب كشف طارئ."
+            )
+        if dialect == DialectCode.MSA_ARABIC:
+            return (
+                "حرصاً على سلامتك الطبية، لا أقدم تشخيصاً طبياً أو وصفات دوائية. "
+                "تم تحويل حالتك فوراً إلى الطبيب المختص للتواصل معك."
+            )
+        return (
+            "For your safety, I cannot provide medical diagnoses or prescribe medication. "
+            "I have escalated your message immediately to our qualified dentist and clinic team."
         )
 
     @staticmethod
     def _localize_handoff(dialect: DialectCode) -> str:
-        """Return localized human handoff acknowledgment."""
         if dialect == DialectCode.EGYPTIAN_ARABIC:
             return (
-                "حاضر، حولت محادثتك فوراً لموظف من فريق خدمة العملاء "
+                "حاضر، حولت محادثتك فوراً لموظف من فريق الاستقبال "
                 "ومعاه كل التفاصيل عشان يتابع معاك حالاً."
             )
         if dialect == DialectCode.MSA_ARABIC:
             return (
-                "تم تحويل محادثتك فوراً إلى أحد ممثلي خدمة العملاء "
+                "تم تحويل محادثتك فوراً إلى أحد ممثلي الفريق "
                 "مع كامل التفاصيل لمتابعة طلبك."
             )
         return (
-            "I have escalated your conversation to a human support specialist "
+            "I have escalated your conversation to a human team specialist "
             "with full context. Someone will assist you shortly."
         )
 
     @staticmethod
     def _elapsed_ms(started: float) -> float:
-        """Compute rounded elapsed milliseconds since a perf_counter timestamp."""
         return round((time.perf_counter() - started) * 1000, 2)

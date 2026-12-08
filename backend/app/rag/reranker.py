@@ -71,8 +71,8 @@ class CrossSignalReranker:
     ) -> float:
         """Blend dense similarity, lexical overlap, concept match, and intent affinity."""
         chunk_tokens = set(MultilingualTokenizer.tokenize(chunk.normalized_content))
-        token_coverage = (
-            sum(1 for t in query_tokens if t in chunk_tokens) / max(1, len(query_tokens))
+        token_coverage = sum(1 for t in query_tokens if t in chunk_tokens) / max(
+            1, len(query_tokens)
         )
         chunk_concepts = cls._active_concepts(" ".join(chunk_tokens))
         concept_overlap = (

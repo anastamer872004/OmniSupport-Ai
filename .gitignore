@@ -10,6 +10,7 @@ private/
 
 # Local setup notes & machine-specific MCP config
 Setup_Recommendation.txt
+Updated Setup.txt
 .agents/mcp_config.json
 
 # Python

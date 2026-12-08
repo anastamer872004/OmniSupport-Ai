@@ -11,9 +11,9 @@ SECRET_LEAK_RE = re.compile(
 
 
 def test_n8n_workflows_are_valid_connected_and_secret_free() -> None:
-    """Validate structure, connections, retry config, and absence of secrets in n8n JSON."""
+    """Validate structure, sticky notes, connections, retry config, and absence of secrets."""
     workflow_files = sorted(WORKFLOWS_DIR.glob("*.json"))
-    assert len(workflow_files) == 3
+    assert len(workflow_files) == 16
 
     for wf_path in workflow_files:
         raw = wf_path.read_text(encoding="utf-8")
@@ -25,7 +25,10 @@ def test_n8n_workflows_are_valid_connected_and_secret_free() -> None:
         assert isinstance(data.get("settings"), dict)
 
         nodes = data.get("nodes")
-        assert isinstance(nodes, list) and len(nodes) >= 2
+        assert isinstance(nodes, list) and len(nodes) >= 4
+        assert any(n["type"] == "n8n-nodes-base.stickyNote" for n in nodes), (
+            f"Workflow {wf_path.name} must include architectural sticky note documentation"
+        )
 
         node_ids: set[str] = set()
         node_names: set[str] = set()

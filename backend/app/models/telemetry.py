@@ -46,9 +46,7 @@ class AITrace(UUIDPrimaryKeyMixin, TenantScopedMixin, Base):
         JSON, default=list, nullable=False
     )
     rewritten_query: Mapped[str | None] = mapped_column(String(512), nullable=True)
-    citations_json: Mapped[list[dict[str, Any]]] = mapped_column(
-        JSON, default=list, nullable=False
-    )
+    citations_json: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utc_now, nullable=False, index=True
     )

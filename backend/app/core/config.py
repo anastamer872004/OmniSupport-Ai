@@ -17,10 +17,19 @@ class Settings(BaseSettings):
     )
 
     app_env: str = Field(default="development")
-    app_name: str = Field(default="OmniSupport AI")
+    app_name: str = Field(default="OmniClinic AI — Clinic Manager Platform")
     api_prefix: str = Field(default="/api/v1")
     log_level: str = Field(default="INFO")
-    demo_tenant_slug: str = Field(default="nile-mart")
+    demo_tenant_slug: str = Field(default="nile-dental")
+
+    # Security & JWT
+    jwt_secret: str = Field(default="omniclinic_dev_jwt_secret_change_in_prod_32chars")
+    jwt_expire_minutes: int = Field(default=720, ge=15, le=43200)
+    rate_limit_per_minute: int = Field(default=180, ge=10, le=5000)
+
+    # n8n Automation
+    n8n_base_url: str = Field(default="http://localhost")
+    n8n_api_key: str = Field(default="")
 
     database_url: str = Field(
         default="postgresql+asyncpg://omnisupport:omnisupport_dev_only@localhost:5433/omnisupport"

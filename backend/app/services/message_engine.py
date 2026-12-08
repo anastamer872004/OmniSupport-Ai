@@ -1,11 +1,12 @@
 """Unified omnichannel message and conversation orchestration service."""
 
+from datetime import UTC, datetime
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.ai.clinic_tools import ClinicToolRegistryFactory
 from app.ai.pipeline import SupportAIPipeline
-from app.ai.tools import OrderLookupTool, ReturnEligibilityTool, SupportToolRegistry
 from app.core.constants import (
     ChannelType,
     ConversationStatus,
@@ -17,11 +18,11 @@ from app.core.constants import (
 from app.core.exceptions import ResourceNotFoundError
 from app.models.conversation import Conversation
 from app.models.telemetry import AITrace
+from app.repositories.business_repository import BusinessRepository
 from app.repositories.conversation_repository import ConversationRepository
 from app.repositories.customer_repository import CustomerRepository
 from app.repositories.knowledge_repository import KnowledgeRepository
 from app.repositories.message_repository import MessageRepository
-from app.repositories.order_repository import OrderRepository
 from app.repositories.tenant_repository import TenantRepository
 from app.schemas.ai import AITraceDTO, CitationDTO, StageTiming, ToolCallRecord
 from app.schemas.message import ChatTurnResponse, MessageDTO, NormalizedInboundMessage
@@ -44,7 +45,7 @@ class UnifiedMessageEngine:
         self._customers = CustomerRepository(session)
         self._conversations = ConversationRepository(session)
         self._messages = MessageRepository(session)
-        self._orders = OrderRepository(session)
+        self._business = BusinessRepository(session)
         self._knowledge = KnowledgeRepository(session)
 
     async def process_inbound(self, payload: NormalizedInboundMessage) -> ChatTurnResponse:
@@ -81,8 +82,14 @@ class UnifiedMessageEngine:
             metadata=payload.metadata,
         )
 
-        tool_registry = SupportToolRegistry(
-            [OrderLookupTool(self._orders), ReturnEligibilityTool(self._orders)]
+        profile = await self._business.get_profile(tenant.id)
+        ai_config = profile.ai_config_json if profile else {}
+        enabled_tools_raw = ai_config.get("enabled_tools")
+        enabled_tools = set(enabled_tools_raw) if isinstance(enabled_tools_raw, list) else None
+        tool_registry = ClinicToolRegistryFactory.build(
+            session=self._session,
+            rag_retriever=self._pipeline._rag_retriever,
+            enabled_tools=enabled_tools,
         )
         ai_result = await self._pipeline.process(
             tenant_id=tenant.id,
@@ -91,6 +98,7 @@ class UnifiedMessageEngine:
             history_messages=prior_messages,
             tool_registry=tool_registry,
             knowledge_repo=self._knowledge,
+            ai_config=ai_config,
         )
 
         reply_msg = await self._messages.create_message(
@@ -111,6 +119,7 @@ class UnifiedMessageEngine:
         conversation.detected_dialect = ai_result.classification.dialect.value
         conversation.last_intent = ai_result.classification.intent.value
         customer.preferred_dialect = ai_result.classification.dialect.value
+        customer.last_contacted_at = datetime.now(UTC)
 
         escalation_id: UUID | None = None
         if ai_result.escalated:

@@ -46,6 +46,9 @@ services:
     restart: unless-stopped
     environment:
       APP_ENV: ${APP_ENV:-development}
+      DEMO_TENANT_SLUG: ${DEMO_TENANT_SLUG:-nile-dental}
+      JWT_SECRET: ${JWT_SECRET:-omniclinic_dev_jwt_secret_change_in_prod_32chars}
+      N8N_BASE_URL: ${N8N_BASE_URL:-http://localhost}
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-omnisupport}:${POSTGRES_PASSWORD:-omnisupport_dev_only}@omnisupport_postgres:5432/${POSTGRES_DB:-omnisupport}
       REDIS_URL: redis://omnisupport_redis:6379/0
       LLM_PROVIDER: ${LLM_PROVIDER:-auto}

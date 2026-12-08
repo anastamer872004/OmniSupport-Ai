@@ -112,9 +112,7 @@ class OkapiBM25Scorer:
 
         scores: list[float] = []
         for tokens in tokenized_docs:
-            scores.append(
-                self._score_single(query_terms, tokens, doc_freqs, doc_count, avg_len)
-            )
+            scores.append(self._score_single(query_terms, tokens, doc_freqs, doc_count, avg_len))
         return scores
 
     def _score_single(

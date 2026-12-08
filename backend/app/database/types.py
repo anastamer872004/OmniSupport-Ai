@@ -25,9 +25,7 @@ class EmbeddingVector(TypeDecorator[list[float]]):
             return dialect.type_descriptor(Vector(self.dimensions))
         return dialect.type_descriptor(JSON())
 
-    def process_bind_param(
-        self, value: list[float] | None, dialect: Dialect
-    ) -> list[float] | None:
+    def process_bind_param(self, value: list[float] | None, dialect: Dialect) -> list[float] | None:
         """Validate embedding vector length before persistence."""
         if value is None:
             return None
@@ -35,9 +33,7 @@ class EmbeddingVector(TypeDecorator[list[float]]):
             raise ValueError(f"Expected {self.dimensions}-dim vector, got {len(value)}")
         return [float(x) for x in value]
 
-    def process_result_value(
-        self, value: Any, dialect: Dialect
-    ) -> list[float] | None:
+    def process_result_value(self, value: Any, dialect: Dialect) -> list[float] | None:
         """Normalize pgvector or JSON output into a plain Python float list."""
         if value is None:
             return None
