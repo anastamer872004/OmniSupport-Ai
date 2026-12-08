@@ -18,7 +18,10 @@ export class OmniSupportApiClient {
   private readonly baseUrl: string;
   private readonly tenantSlug: string;
 
-  constructor(baseUrl = "/api/v1", tenantSlug = DEFAULT_TENANT_SLUG) {
+  constructor(
+    baseUrl = import.meta.env.VITE_API_BASE_URL || "/api/v1",
+    tenantSlug = DEFAULT_TENANT_SLUG,
+  ) {
     this.baseUrl = baseUrl.replace(/\/$/, "");
     this.tenantSlug = tenantSlug;
   }

@@ -43,8 +43,8 @@ const TOKEN_KEY = "omniclinic_jwt_token";
 class ClinicApiClient {
   private readonly baseUrl: string;
 
-  constructor(baseUrl = "/api/v1") {
-    this.baseUrl = baseUrl;
+  constructor(baseUrl = import.meta.env.VITE_API_BASE_URL || "/api/v1") {
+    this.baseUrl = baseUrl.replace(/\/$/, "");
   }
 
   getToken(): string | null {

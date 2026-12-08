@@ -1,8 +1,8 @@
 ---
 title: OmniClinic AI — Clinic Manager
 emoji: 🦷
-colorFrom: teal
-colorTo: blue
+colorFrom: blue
+colorTo: indigo
 sdk: docker
 app_port: 7860
 pinned: false

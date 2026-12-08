@@ -10,6 +10,8 @@
 [![Tests](https://img.shields.io/badge/Pytest-29%20Passed-2EA44F)](backend/tests)
 [![Typing](https://img.shields.io/badge/Mypy-0%20Issues%20(113%20Files)-blue)](backend/pyproject.toml)
 
+[![Live App on Hugging Face](https://img.shields.io/badge/🤗%20Hugging%20Face-Live%20Space-FFD21E?logoColor=black)](https://huggingface.co/spaces/AnasTamer/OmniClinic-AI)
+[![Live API on Railway](https://img.shields.io/badge/Railway-Live%20Production-0B0D0E?logo=railway&logoColor=white)](https://omniclinic-app-production.up.railway.app)
 [![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/anastamer872004/OmniSupport-Ai)
 
 ---
