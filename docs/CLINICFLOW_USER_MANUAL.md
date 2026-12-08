@@ -7,10 +7,8 @@ This operational manual guides clinic owners, managers, and receptionists throug
 ## 1. Initial Setup & Signing In
 
 1. **Where to Go:** Open `http://localhost:5173` in your browser (technical staff can also open interactive API docs at `http://localhost:8000/docs`).
-2. **Pre-Seeded Demo Credentials (`nile-dental` — NileSmile Dental Clinic):**
-   - **Clinic Owner (`owner`):** `owner@nilesmile.clinic` / `ClinicAdmin123!`
-   - **Receptionist (`receptionist`):** `reception@nilesmile.clinic` / `Reception123!`
-   - **Doctor (`doctor`):** `doctor@nilesmile.clinic` / `Doctor123!`
+2. **Staff Accounts (`nile-dental` — NileSmile Dental Clinic):**
+   - Configure initial RBAC account passwords via environment variables (`SEED_OWNER_PASSWORD`, `SEED_RECEPTION_PASSWORD`, `SEED_DOCTOR_PASSWORD`) in `.env` (never committed to Git), or register accounts via `POST /api/v1/auth/register`.
 3. **What Happens Internally:** Submits `POST /api/v1/auth/login` → `AuthService` verifies the `scrypt` password hash, creates a `user_sessions` record, and returns an 8-hour HS256 JWT along with role permissions.
 4. **How to Verify Readiness:** Open `http://localhost:8000/api/v1/ready` and confirm `"status": "ready"`, `"database": true`, and `"redis": true`.
 5. **If It Fails:** Run `docker ps` and verify `omnisupport_backend`, `omnisupport_postgres`, `omnisupport_redis`, and `omnisupport_frontend` are all `Up`.

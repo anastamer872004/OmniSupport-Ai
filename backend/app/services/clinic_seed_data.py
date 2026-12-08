@@ -118,14 +118,14 @@ WORKFLOW_SPECS: tuple[tuple[str, str, str, str, str], ...] = (
 )
 
 SEED_USERS = (
-    ("owner@nilesmile.clinic", "Dr. Karim El-Masry (Owner)", "ClinicAdmin123!", UserRole.OWNER),
+    ("owner@nilesmile.clinic", "Dr. Karim El-Masry (Owner)", "SEED_OWNER_PASSWORD", UserRole.OWNER),
     (
         "reception@nilesmile.clinic",
         "Mariam Adel (Reception)",
-        "Reception123!",
+        "SEED_RECEPTION_PASSWORD",
         UserRole.RECEPTIONIST,
     ),
-    ("doctor@nilesmile.clinic", "Dr. Salma Abdelrahman", "Doctor123!", UserRole.DOCTOR),
+    ("doctor@nilesmile.clinic", "Dr. Salma Abdelrahman", "SEED_DOCTOR_PASSWORD", UserRole.DOCTOR),
 )
 
 SEED_SERVICES = (

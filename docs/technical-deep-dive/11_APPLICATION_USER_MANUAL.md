@@ -7,10 +7,7 @@ Operational handbook for **Clinic Owners (`owner`)**, **Receptionists (`receptio
 ## 1. Login, Team Management & RBAC
 
 - **Access URLs:** Clinic Dashboard at `http://localhost:5173` (interactive API docs at `http://localhost:8000/docs`).
-- **Pre-Seeded Accounts (`tenant_slug = nile-dental`):**
-  - **Owner (`*` permissions):** `owner@nilesmile.clinic` / `ClinicAdmin123!`
-  - **Receptionist:** `reception@nilesmile.clinic` / `Reception123!`
-  - **Doctor:** `doctor@nilesmile.clinic` / `Doctor123!`
+- **Staff Accounts (`tenant_slug = nile-dental`):** Configured via environment secrets (`SEED_OWNER_PASSWORD`, `SEED_RECEPTION_PASSWORD`, `SEED_DOCTOR_PASSWORD`) or created via `POST /api/v1/auth/register`.
 - **Internal Flow:** `POST /api/v1/auth/login` verifies the `scrypt` password hash in `users`, updates `last_login_at`, writes an immutable `audit_logs` record (`user_login`), and returns a 12-hour HS256 JWT.
 - **Managing Staff Roles:** Owner opens **Settings / Team** → `GET /api/v1/auth/users`, adds staff via `POST /api/v1/auth/register`, or updates roles/active status via `PATCH /api/v1/auth/users/{user_id}` (enforces `require_permission("users:write")` and logs to `audit_logs`).
 

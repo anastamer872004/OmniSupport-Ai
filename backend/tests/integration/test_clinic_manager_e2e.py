@@ -16,8 +16,11 @@ from app.services.clinic_seed_service import ClinicSeedService
 
 
 @pytest.fixture
-async def clinic_client() -> AsyncIterator[AsyncClient]:
+async def clinic_client(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[AsyncClient]:
     """Provide an isolated FastAPI client seeded with NileSmile Dental Clinic."""
+    monkeypatch.setenv("SEED_OWNER_PASSWORD", "test-owner-pass-01")
+    monkeypatch.setenv("SEED_RECEPTION_PASSWORD", "test-reception-pass-01")
+    monkeypatch.setenv("SEED_DOCTOR_PASSWORD", "test-doctor-pass-01")
     manager = DatabaseSessionManager("sqlite+aiosqlite:///:memory:")
     async with manager.engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
@@ -66,7 +69,7 @@ async def test_jwt_auth_and_rbac_enforcement(clinic_client: AsyncClient) -> None
         json={
             "tenant_slug": "nile-dental",
             "email": "owner@nilesmile.clinic",
-            "password": "ClinicAdmin123!",
+            "password": "test-owner-pass-01",
         },
     )
     assert owner_login.status_code == 200
@@ -84,7 +87,7 @@ async def test_jwt_auth_and_rbac_enforcement(clinic_client: AsyncClient) -> None
         json={
             "tenant_slug": "nile-dental",
             "email": "reception@nilesmile.clinic",
-            "password": "Reception123!",
+            "password": "test-reception-pass-01",
         },
     )
     rec_token = rec_login.json()["access_token"]

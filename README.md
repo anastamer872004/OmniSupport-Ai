@@ -26,7 +26,7 @@
 | **Live OpenAPI / Swagger Docs** | https://omniclinic-app-production.up.railway.app/docs | Interactive API explorer for all 11 v1 routers and 16 clinic tools |
 | **Live Health Probe** | https://omniclinic-app-production.up.railway.app/api/v1/health | Real-time production health check |
 
-> **Demo Login (`nile-dental`):** Owner `owner@nilesmile.clinic` / `ClinicAdmin123!` · Receptionist `reception@nilesmile.clinic` / `Reception123!` · Doctor `doctor@nilesmile.clinic` / `Doctor123!`
+> **Authentication:** Configure initial clinic staff passwords via environment variables (`SEED_OWNER_PASSWORD`, `SEED_RECEPTION_PASSWORD`, `SEED_DOCTOR_PASSWORD`) or create staff accounts via `POST /api/v1/auth/register`.
 
 ---
 
@@ -114,13 +114,9 @@ docker compose up -d --build
 | **Readiness Probe** | http://localhost:8000/api/v1/ready | Verifies PostgreSQL + Redis + active LLM provider |
 | **Host n8n UI** | http://localhost | Connects to backend via `http://host.docker.internal:8000` |
 
-### Pre-Seeded Demo Accounts (`tenant_slug = nile-dental`)
+### Staff Authentication (`tenant_slug = nile-dental`)
 
-| Role | Email | Password |
-|---|---|---|
-| **Clinic Owner (`owner`)** | `owner@nilesmile.clinic` | `ClinicAdmin123!` |
-| **Receptionist (`receptionist`)** | `reception@nilesmile.clinic` | `Reception123!` |
-| **Doctor (`doctor`)** | `doctor@nilesmile.clinic` | `Doctor123!` |
+Set `SEED_OWNER_PASSWORD`, `SEED_RECEPTION_PASSWORD`, and `SEED_DOCTOR_PASSWORD` in `.env` (or your cloud host's secret variables) to seed RBAC accounts on startup, or register users via `POST /api/v1/auth/register`. Never commit credentials to source control.
 
 *(To enable live Gemini responses, set `GEMINI_API_KEY` in `.env` and recreate the backend container; without a key, the platform runs deterministically via `MockLLMProvider` and hash embeddings.)*
 

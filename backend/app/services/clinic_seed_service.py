@@ -1,6 +1,7 @@
 """Idempotent seed service for NileSmile Dental Clinic (flagship Clinic Manager tenant)."""
 
 import logging
+import os
 from datetime import UTC, date, datetime, time, timedelta
 from uuid import UUID
 
@@ -84,7 +85,10 @@ class ClinicSeedService:
         return tenant.id
 
     async def _seed_users(self, tenant_id: UUID) -> None:
-        for email, full_name, pwd, role in SEED_USERS:
+        for email, full_name, password_env_var, role in SEED_USERS:
+            pwd = os.environ.get(password_env_var, "").strip()
+            if not pwd:
+                continue
             if await self._auth.get_user_by_email(tenant_id, email) is None:
                 await self._auth.create_user(
                     tenant_id=tenant_id,

@@ -13,13 +13,9 @@ short_description: Multilingual Omnichannel AI Clinic Manager & Hybrid RAG
 
 A live, interactive deployment of **OmniClinic AI**, a multi-tenant, multilingual (**Egyptian Arabic `ar-EG`, Modern Standard Arabic `ar-MSA`, and English `en`**) AI Clinic Management & Omnichannel Support Platform seeded with **NileSmile Dental Clinic (`nile-dental`)**.
 
-## Live Demo Accounts (`nile-dental`)
+## Authentication (`nile-dental`)
 
-| Role | Email | Password |
-|---|---|---|
-| **Clinic Owner (`owner`)** | `owner@nilesmile.clinic` | `ClinicAdmin123!` |
-| **Receptionist (`receptionist`)** | `reception@nilesmile.clinic` | `Reception123!` |
-| **Doctor (`doctor`)** | `doctor@nilesmile.clinic` | `Doctor123!` |
+Staff RBAC accounts (`owner`, `receptionist`, `doctor`) are provisioned from environment secrets (`SEED_OWNER_PASSWORD`, `SEED_RECEPTION_PASSWORD`, `SEED_DOCTOR_PASSWORD`) or created via `POST /api/v1/auth/register`.
 
 ## Key Features Running Live
 

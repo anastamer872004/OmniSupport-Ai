@@ -1,13 +1,13 @@
-/** JWT Authentication Login Screen with demo clinic credentials for instant testing. */
+/** JWT Authentication Login Screen for clinic staff (RBAC). */
 
-import { KeyRound, Lock, Sparkles } from "lucide-react";
+import { Lock, Sparkles } from "lucide-react";
 import { type FormEvent, useState } from "react";
 import { clinicApi } from "../services/clinicApi";
 import type { UserDTO } from "../types/clinic";
 
 export function LoginScreen({ onAuthenticated }: { onAuthenticated: (user: UserDTO) => void }) {
-  const [email, setEmail] = useState("owner@nilesmile.clinic");
-  const [password, setPassword] = useState("ClinicAdmin123!");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -48,6 +48,7 @@ export function LoginScreen({ onAuthenticated }: { onAuthenticated: (user: UserD
           <input
             type="email"
             className="input"
+            placeholder="name@clinic.com"
             required
             value={email}
             onChange={(e) => setEmail(e.target.value)}
@@ -58,6 +59,7 @@ export function LoginScreen({ onAuthenticated }: { onAuthenticated: (user: UserD
           <input
             type="password"
             className="input"
+            placeholder="Enter your password"
             required
             value={password}
             onChange={(e) => setPassword(e.target.value)}
@@ -67,24 +69,6 @@ export function LoginScreen({ onAuthenticated }: { onAuthenticated: (user: UserD
         <button type="submit" className="btn btn-primary" disabled={loading}>
           <Lock size={15} /> {loading ? "Signing in..." : "Sign In to Clinic Dashboard"}
         </button>
-
-        <div
-          style={{
-            padding: "0.7rem",
-            borderRadius: "10px",
-            background: "var(--bg-inset)",
-            border: "1px solid var(--border)",
-            fontSize: "0.76rem",
-            color: "var(--text-muted)",
-          }}
-        >
-          <div style={{ fontWeight: 600, color: "var(--text-secondary)", marginBottom: "0.3rem" }}>
-            <KeyRound size={12} style={{ verticalAlign: "middle" }} /> Demo Clinic Accounts (RBAC):
-          </div>
-          <div>Owner: <code>owner@nilesmile.clinic</code> / <code>ClinicAdmin123!</code></div>
-          <div>Reception: <code>reception@nilesmile.clinic</code> / <code>Reception123!</code></div>
-          <div>Doctor: <code>doctor@nilesmile.clinic</code> / <code>Doctor123!</code></div>
-        </div>
       </form>
     </div>
   );

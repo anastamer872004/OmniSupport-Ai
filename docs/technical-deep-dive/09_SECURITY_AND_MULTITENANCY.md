@@ -52,6 +52,6 @@ Candid security audit covering multi-tenancy, authentication, RBAC, PII redactio
 
 ```powershell
 # Practical Auth Verification (401 without token, 200 with signed JWT)
-$login = Invoke-RestMethod -Method Post -Uri "http://localhost:8000/api/v1/auth/login" -ContentType "application/json" -Body '{"tenant_slug":"nile-dental","email":"owner@nilesmile.clinic","password":"ClinicAdmin123!"}'
+$login = Invoke-RestMethod -Method Post -Uri "http://localhost:8000/api/v1/auth/login" -ContentType "application/json" -Body '{"tenant_slug":"nile-dental","email":"owner@nilesmile.clinic","password":"<YOUR_SEED_OWNER_PASSWORD>"}'
 Invoke-RestMethod -Uri "http://localhost:8000/api/v1/auth/me" -Headers @{ Authorization = "Bearer $($login.access_token)" } | ConvertTo-Json
 ```
