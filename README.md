@@ -16,6 +16,20 @@
 
 ---
 
+## Live Demo & Production URLs
+
+| Surface | Live URL | Description |
+|---|---|---|
+| **Hugging Face Space Page** | https://huggingface.co/spaces/AnasTamer/OmniClinic-AI | Public Space page hosting the live Clinic Manager Dashboard |
+| **Direct Hugging Face App** | https://anastamer-omniclinic-ai.static.hf.space | Fullscreen interactive Clinic Dashboard connected to the live Railway API |
+| **Railway Live Full App & API** | https://omniclinic-app-production.up.railway.app | Production FastAPI + AI Pipeline + Hybrid RAG + Dashboard deployment |
+| **Live OpenAPI / Swagger Docs** | https://omniclinic-app-production.up.railway.app/docs | Interactive API explorer for all 11 v1 routers and 16 clinic tools |
+| **Live Health Probe** | https://omniclinic-app-production.up.railway.app/api/v1/health | Real-time production health check |
+
+> **Demo Login (`nile-dental`):** Owner `owner@nilesmile.clinic` / `ClinicAdmin123!` · Receptionist `reception@nilesmile.clinic` / `Reception123!` · Doctor `doctor@nilesmile.clinic` / `Doctor123!`
+
+---
+
 ## System Architecture
 
 OmniClinic AI uses a **Modular Layered Monolith (FastAPI)** paired with an **External Workflow Orchestrator (n8n)**—giving strict ACID transactions and concurrency-safe scheduling in PostgreSQL alongside visual cron scheduling, retries, and alert dispatch in n8n.
