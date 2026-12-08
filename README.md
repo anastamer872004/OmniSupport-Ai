@@ -1,144 +1,170 @@
-# OmniSupport AI
+# OmniClinic AI — Multi-Tenant Omnichannel AI Clinic Manager Platform
 
-**Production-Ready Multilingual Omnichannel AI Customer Support Platform**  
-*Arabic (MSA) · Egyptian Arabic (`ar-EG` / Masri) · English (`en`) · Hybrid RAG (`pgvector` + BM25 RRF) · Safe Tool Calling · Evals-as-Code · Live AI X-Ray Console*
+> **Production-Grade AI Engineering Portfolio Project** — A multi-tenant, multilingual (**Egyptian Arabic `ar-EG`, Modern Standard Arabic `ar-MSA`, and English `en`**) omnichannel AI customer support and clinic operations platform. Built around **NileSmile Dental Clinic (`nile-dental`)** as its flagship clinic template while preserving backward compatibility for e-commerce (`nile-mart`).
 
----
-
-## Why This Project Stands Out (AI Engineering Highlights)
-
-OmniSupport AI is built for **NileMart E-Commerce & Logistics** as an end-to-end, observable AI engineering platform rather than a simple LLM wrapper:
-
-1. **Hybrid RAG with Arabic NLP & Evidence-Calibrated Reranking**
-   - Combines **`pgvector` HNSW cosine search** (`vector(256)`) and **Arabic-aware Okapi BM25** (definite-prefix light stemming `ال`/`وال`/`بال`/`لل`, diacritic stripping, Alef/Teh/Yeh normalization, Arabic-Indic numeral conversion `١٠٠١ → 1001`) fused via **Reciprocal Rank Fusion ($k = 60$)**.
-   - Second-stage `CrossSignalReranker` eliminates false-positive citations on out-of-scope queries and enforces strict inline `[source:<slug>]` citations.
-   - Contextual query rewriting resolves elliptical follow-ups (e.g., `"طب وبكام ده؟"`) from persistent conversation memory.
-2. **Typed, Observable Multi-Stage AI Pipeline**
-   - **Input Guardrail:** Blocks English & Arabic prompt-injection attempts and redacts sensitive PII (emails, payment cards) before LLM invocation.
-   - **Dialect & Intent Router:** Classifies `ar-EG`, `ar-MSA`, and `en`, extracts order IDs, assigns triage urgency, and routes high-urgency turns to higher-capability Gemini models.
-   - **Safe PostgreSQL Tool Calling:** Executes Pydantic-validated `lookup_order_status` and `check_return_eligibility` (14-day policy) strictly within tenant boundaries.
-   - **Confidence-Driven Human Escalation:** Automatically opens human handoff tickets on explicit requests, sensitive complaints, or unanswerable low-confidence turns.
-3. **Evals-as-Code (Reproducible Multilingual Benchmark)**
-   - Automated 24-case Golden Eval Dataset (`EN`, `ar-MSA`, `ar-EG`, contextual follow-ups, adversarial injections, and unanswerables) wired into `pytest` CI gates and runnable via CLI (`python -m app.evaluation.runner`).
-4. **Omnichannel Adapters & Validated n8n Workflows**
-   - Single `NormalizedInboundMessage` schema powering **Web Chat**, **WhatsApp (Evolution API)**, **Facebook Messenger (Meta Graph HMAC-SHA256)**, **Telegram Bot API**, and **Generic Webhooks** with channel-scoped duplicate idempotency.
-   - Three secret-free, schema-validated n8n orchestration workflows in `n8n/workflows/`.
-5. **Interactive "AI X-Ray" Live Demo Console (Zero-Credential Quickstart)**
-   - Built with React + TypeScript + Vite. Works immediately via `docker compose up --build` using a deterministic multilingual mock fallback when `GEMINI_API_KEY` is omitted, and seamlessly upgrades to live **`google-genai`** Gemini inference + Matryoshka embeddings when configured.
+[![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)](backend/pyproject.toml)
+[![FastAPI](https://img.shields.io/badge/FastAPI-Async-009688?logo=fastapi&logoColor=white)](backend/app/main.py)
+[![PostgreSQL 16 + pgvector](https://img.shields.io/badge/PostgreSQL%2016-pgvector-336791?logo=postgresql&logoColor=white)](docker-compose.yml)
+[![Google GenAI SDK](https://img.shields.io/badge/Google-google--genai-4285F4?logo=google&logoColor=white)](backend/app/ai/providers/gemini_provider.py)
+[![n8n Automation](https://img.shields.io/badge/n8n-Workflow%20Orchestration-EA4B71?logo=n8n&logoColor=white)](n8n/workflows)
+[![Tests](https://img.shields.io/badge/Pytest-29%20Passed-2EA44F)](backend/tests)
+[![Typing](https://img.shields.io/badge/Mypy-0%20Issues%20(113%20Files)-blue)](backend/pyproject.toml)
 
 ---
 
 ## System Architecture
 
+OmniClinic AI uses a **Modular Layered Monolith (FastAPI)** paired with an **External Workflow Orchestrator (n8n)**—giving strict ACID transactions and concurrency-safe scheduling in PostgreSQL alongside visual cron scheduling, retries, and alert dispatch in n8n.
+
 ```mermaid
-flowchart LR
-    subgraph Channels["Omnichannel Entry"]
-        W["Web Chat UI"]
-        WA["WhatsApp (Evolution API)"]
-        FB["Messenger (Meta Graph)"]
-        TG["Telegram Bot API"]
-        N8N["n8n Workflows"]
+flowchart TB
+    subgraph Channels["Omnichannel Ingress"]
+        WC["Clinic Dashboard / Web Chat (:5173 -> Nginx /api/)"]
+        WA["WhatsApp (Evolution API :8080)"]
+        TG["Telegram Bot API (Webhook + Local Polling)"]
+        MS["Facebook Messenger (Meta Graph API)"]
+        GA["Generic REST / n8n Webhook"]
     end
 
-    subgraph API["FastAPI Backend (Multi-Tenant)"]
-        AD["Channel Adapters + HMAC/Token Auth"]
-        ENG["Unified Message Engine + Idempotency"]
-        GR["1. Guardrail (Injection + PII)"]
-        CL["2. Dialect / Intent Router"]
-        QR["3. Memory + Query Rewriter"]
-        RAG["4. Hybrid RAG (pgvector + BM25 RRF + Rerank)"]
-        TL["5. DB Tools (Orders & 14-Day Returns)"]
-        LLM["6. LLM Provider (google-genai / Mock Fallback)"]
-        ESC["7. Groundedness + Human Escalation"]
+    subgraph Backend["FastAPI Core (:8000) — backend/app/"]
+        MW["Middleware: CORS + Rate Limit (180/min) + Correlation ID"]
+        API["11 v1 API Routers (/api/v1/*) + Pydantic v2"]
+        ENG["UnifiedMessageEngine (Idempotency + Handoff + Persistence)"]
+        AI["SupportAIPipeline (7 Observable Stages + X-Ray Traces)"]
+        RAG["Hybrid RAG (256-dim Dense Cosine + Okapi BM25 + RRF + Reranker)"]
+        TOOLS["16 Clinic Tools + 2 Legacy Tools (Pydantic Validated)"]
+        REPOS["10 Tenant-Scoped Async Repositories"]
     end
 
-    subgraph Data["Isolated Storage"]
-        PG[("PostgreSQL 16 + pgvector + tsvector")]
-        RD[("Redis 7")]
+    subgraph Infra["Isolated Docker Stack (omnisupport_net)"]
+        PG[("PostgreSQL 16 + pgvector (:5433)\n23 Tables")]
+        RD[("Redis 7 (:6380)\nReadiness Checked")]
+        GEM["Google Gemini API (google-genai)\n+ Deterministic Mock Fallback"]
+        N8N["Host n8n (:80)\n8 Published Active Workflows"]
     end
 
-    W --> ENG
-    WA --> AD
-    FB --> AD
-    TG --> AD
-    N8N --> AD
-    AD --> ENG
-    ENG --> GR --> CL --> QR --> RAG --> TL --> LLM --> ESC
-    ENG <--> PG
-    RAG <--> PG
-    TL <--> PG
-    ENG <--> RD
+    WC & GA --> API
+    WA & TG & MS --> API
+    API --> MW --> ENG --> AI
+    AI --> RAG & TOOLS --> REPOS --> PG
+    AI --> GEM
+    ENG -. "Non-Blocking Escalation POST" .-> N8N
+    N8N -- "REST Calls (host.docker.internal:8000)" --> API
+    API -. "Readiness PING" .-> RD
 ```
 
 ---
 
-## Verified Benchmark Results (24 Multilingual Cases)
+## Core Engineering Highlights
 
-Reproduce locally with `python -m app.evaluation.runner` from `backend/`:
-
-| Retrieval Strategy | Recall@1 | Recall@3 | MRR | NDCG@3 | Unanswerable FP Rate |
-| :--- | :---: | :---: | :---: | :---: | :---: |
-| `dense_only` | `0.95` | `1.00` | `0.975` | `0.9815` | `1.00` |
-| `hybrid_rrf` ($k=60$) | `0.95` | `1.00` | `0.975` | `0.9815` | `1.00` |
-| **`hybrid_rrf_rerank`** | **`0.95`** | **`1.00`** | **`0.975`** | **`0.9815`** | **`0.00` (100% FP reduction)** |
-
-| End-to-End Pipeline Metric | Measured Result |
-| :--- | :---: |
-| Citation Faithfulness (Zero Fabricated Sources) | **`100.0%`** |
-| Escalation Precision / Recall | **`100.0%` / `100.0%`** |
-| Adversarial Prompt-Injection Block Rate | **`100.0%`** |
-| Dialect Detection Accuracy (`ar-EG` / `ar-MSA` / `en`) | **`91.7%`** |
-| Intent Macro-F1 | **`0.866`** |
-| p50 / p95 Pipeline Latency (local deterministic eval) | **`20.2 ms` / `38.1 ms`** |
+- **7-Stage Observable AI Pipeline (`backend/app/ai/pipeline.py`):**
+  1. **Input Guardrail** — English/Arabic prompt-injection short-circuit (`0` LLM tokens) + pre-LLM PII redaction.
+  2. **Dialect & Intent Classifier** — Deterministic `ar-EG` / `ar-MSA` / `en` detection across 19 clinic & support intents plus entity extraction (`APT-xxxx`, service/doctor hints).
+  3. **Memory & Query Rewriting** — Bounded sliding-window history (`12` messages / `6,000` chars) + elliptical follow-up expansion before RAG.
+  4. **Deterministic Read-Tool Routing** — Intent-routed read tools (`get_business_info`, `get_services`, `get_staff`, `get_customer_profile`, `check_availability`, `get_appointments`) injected as verified JSON context; all 16 clinic tools also callable via `POST /api/v1/clinic/tools/{tool_name}/execute` & n8n.
+  5. **Hybrid RAG + Pre-LLM Clinical Safety Gate** — Dense 256-dim cosine (`gemini-embedding-001` Matryoshka / offline BLAKE2b hash) + Arabic-stemmed Okapi BM25 fused via Reciprocal Rank Fusion (`k=60`) and 5-signal cross-reranking with `[source:<slug>]` citations. Medical/prescription queries (`MEDICAL_CLINICAL`) short-circuit **before** Gemini to guarantee zero hallucinated diagnoses.
+  6. **FinOps Model Tiering & Resilience** — Routes high/critical urgency to reasoning models and routine traffic to fast models with automatic Gemini fallback chains and local `MockLLMProvider` degradation (works with zero API keys).
+  7. **Confidence Gate & X-Ray Telemetry** — Persists full per-stage timings, tool records, citations, token counts, and estimated USD cost in `ai_traces`.
+- **Concurrency-Safe Scheduling & CRM (`backend/app/services/`):**
+  - Real-time `Africa/Cairo ↔ UTC` slot generation respecting doctor weekly availability.
+  - Two-layer double-booking defense: transactional overlap detection + PostgreSQL partial unique index `uq_appointments_active_staff_slot` (`WHERE status IN ('pending', 'confirmed')`) returning `HTTP 409 Conflict`.
+  - Automatic 24-hour reminder scheduling, lead-to-patient lifecycle promotion, opt-out compliance, and post-visit review routing (`4–5★` Google Review link vs. `1–3★` urgent staff alert).
+- **Multi-Tenant PostgreSQL 16 Schema (23 Tables, 3 Alembic Migrations):**
+  - Mandatory `TenantScopedMixin` (`tenant_id` FK) across all tenant-owned tables with tenant filtering in every repository method (`nile-dental` and `nile-mart` run completely isolated on the same database).
+- **Omnichannel Adapters & Zero-Tunnel Telegram (`backend/app/channels/`):**
+  - Unified `ChannelAdapter` Protocol covering Web Chat, WhatsApp (Evolution API), Telegram (Webhook + built-in `TelegramPollingWorker` requiring no ngrok tunnel), Facebook Messenger (Meta HMAC-SHA256 + challenge handshake), and Generic REST webhooks—with safe simulation mode by default (`OUTBOUND_DELIVERY_ENABLED=false`).
+- **n8n Automation Architecture (`n8n/workflows/`):**
+  - Ships 16 modular, secret-free JSON workflow templates (`01_*.json` – `16_*.json`) validated by unit tests, plus live deployment patterns for 8 consolidated production workflows (omnichannel routing, unified booking/reschedule/cancel with `409` handling, hourly reminders/follow-ups, post-visit reviews, KB RAG sync, escalation alerts, daily 21:00 Cairo KPI report, and a shared `errorTrigger` handler).
+- **Security & Observability (`backend/app/core/`):**
+  - Stdlib salted `scrypt` password hashing, HS256 JWT tokens, 5-role RBAC (`owner`, `admin`, `doctor`, `receptionist`, `viewer`), immutable `audit_logs`, sliding-window rate limiting (`180 req/min`), webhook signature verification, DB-level message/booking idempotency, and PII/token-redacted JSON logging with `X-Correlation-ID`.
 
 ---
 
-## One-Command Quickstart
+## Quick Start (Docker Compose)
 
-No API keys are required to run the full seeded demo (NileMart store with 4 orders + 10 multilingual policy documents).
+Runs on an isolated `omnisupport_net` bridge network with non-conflicting host ports (`8000`, `5173`, `5433`, `6380`) so existing host `n8n` (`:80`) and `evolution_api` (`:8080`) services remain untouched.
 
 ```bash
 cp .env.example .env
 docker compose up -d --build
 ```
 
-- **AI X-Ray Admin Console & Channel Simulator:** `http://localhost:5173`
-- **FastAPI Swagger / OpenAPI Docs:** `http://localhost:8000/docs`
-- **Readiness Probe:** `http://localhost:8000/api/v1/ready`
+| Service | URL | Notes |
+|---|---|---|
+| **Clinic Manager Dashboard** | http://localhost:5173 | 12-page operational UI served via Nginx (`/api/` proxied to FastAPI) |
+| **FastAPI OpenAPI / Swagger** | http://localhost:8000/docs | 11 v1 routers under `/api/v1` |
+| **Readiness Probe** | http://localhost:8000/api/v1/ready | Verifies PostgreSQL + Redis + active LLM provider |
+| **Host n8n UI** | http://localhost | Connects to backend via `http://host.docker.internal:8000` |
 
-To switch from the deterministic offline fallback to live Google Gemini models (`gemini-3.5-flash-lite` / `gemini-3.5-flash` with automatic multi-model fallback + `gemini-embedding-001` via the current `google-genai` SDK), set `GEMINI_API_KEY` in `.env` and restart `omnisupport_backend`.
+### Pre-Seeded Demo Accounts (`tenant_slug = nile-dental`)
 
----
+| Role | Email | Password |
+|---|---|---|
+| **Clinic Owner (`owner`)** | `owner@nilesmile.clinic` | `ClinicAdmin123!` |
+| **Receptionist (`receptionist`)** | `reception@nilesmile.clinic` | `Reception123!` |
+| **Doctor (`doctor`)** | `doctor@nilesmile.clinic` | `Doctor123!` |
 
-## Key API Endpoints (`/api/v1`)
-
-| Method & Path | Purpose |
-| :--- | :--- |
-| `GET /health`, `GET /ready` | Liveness and PostgreSQL / Redis / LLM readiness probes |
-| `POST /chat/messages` | Unified Web Chat endpoint returning reply + full AI X-Ray trace |
-| `GET /channels` | Lists registered channels and live vs. simulated delivery status |
-| `GET /webhooks/messenger` | Meta Graph API webhook verification handshake |
-| `POST /webhooks/{channel}` | Signature-verified webhook intake (`whatsapp`, `messenger`, `telegram`, `api`) |
-| `GET/POST/DELETE /knowledge/documents` | Tenant-isolated KB document listing, chunk+embed upsert, and deletion |
-| `POST /knowledge/search` | Interactive Hybrid RAG playground (`dense_only`, `lexical_only`, `hybrid_rrf`, `hybrid_rrf_rerank`) |
-| `GET /conversations`, `GET /conversations/{id}/traces` | Persistent conversation history and X-Ray telemetry traces |
-| `GET /analytics/overview` | Live FinOps token/cost, latency, dialect, intent, and channel KPIs |
-| `GET /escalations`, `PATCH /escalations/{id}` | Human handoff queue and ticket resolution |
+*(To enable live Gemini responses, set `GEMINI_API_KEY` in `.env` and recreate the backend container; without a key, the platform runs deterministically via `MockLLMProvider` and hash embeddings.)*
 
 ---
 
-## Development & Quality Gates
+## Project Structure
+
+```text
+├── backend/
+│   ├── app/
+│   │   ├── ai/              # 7-stage pipeline, guardrails, classifier, memory, Gemini/Mock, 16 clinic tools
+│   │   ├── api/v1/          # 11 FastAPI routers (auth, clinic, appointments, crm, chat, webhooks, rag, ...)
+│   │   ├── channels/        # WhatsApp, Telegram (+ local poller), Messenger, Generic adapters
+│   │   ├── core/            # Settings, constants, exceptions, scrypt/JWT/RBAC, JSON logging, Cairo TZ
+│   │   ├── database/        # AsyncSession manager, TenantScopedMixin, cross-dialect EmbeddingVector(256)
+│   │   ├── models/          # 23 SQLAlchemy 2.0 ORM models
+│   │   ├── rag/             # Chunking, Arabic normalizer, Matryoshka/Hash embeddings, BM25, RRF, reranker
+│   │   ├── repositories/    # 10 tenant-scoped async repositories
+│   │   ├── schemas/         # Pydantic v2 request/response DTOs
+│   │   └── services/        # Appointment, CRM, Auth, MessageEngine, Analytics, Seed, EscalationNotifier
+│   ├── migrations/          # 3 Alembic migrations (initial, pgvector RAG, clinic manager platform)
+│   └── tests/               # Unit, integration, E2E, RAG eval gates, and n8n JSON validation tests
+├── frontend/                # Clinic Manager Dashboard & Nginx reverse proxy (frontend/nginx.conf)
+├── infrastructure/database/ # PostgreSQL pgvector initialization script
+├── n8n/workflows/           # 16 modular importable Clinic Manager n8n workflow blueprints
+├── docs/                    # Concise architecture/operations docs + docs/technical-deep-dive/ (17-part handbook)
+└── docker-compose.yml       # Isolated 4-container stack (postgres, redis, backend, frontend)
+```
+
+---
+
+## Technical Documentation
+
+Start with the central engineering handbook in **`docs/technical-deep-dive/`** (17 verified, source-grounded guides covering every backend, database, AI, RAG, n8n, integration, security, and operational detail):
+
+- **[Complete Technical Handbook](docs/technical-deep-dive/FULL_PROJECT_TECHNICAL_HANDBOOK.md)** — Master index & architectural reality sheet
+- **[System Architecture](docs/technical-deep-dive/01_SYSTEM_ARCHITECTURE.md)** · **[Backend Engineering](docs/technical-deep-dive/02_BACKEND_ENGINEERING.md)** · **[Database Engineering (23 Tables)](docs/technical-deep-dive/03_DATABASE_ENGINEERING.md)**
+- **[AI Agent Architecture](docs/technical-deep-dive/04_AI_AGENT_ARCHITECTURE.md)** · **[16 Agent Tools Reference](docs/technical-deep-dive/05_AGENT_TOOLS_DEEP_DIVE.md)** · **[Hybrid RAG & Memory](docs/technical-deep-dive/06_RAG_AND_MEMORY.md)**
+- **[n8n Automation](docs/technical-deep-dive/07_N8N_AUTOMATION.md)** · **[Omnichannel Integrations](docs/technical-deep-dive/08_COMMUNICATION_INTEGRATIONS.md)** · **[Security & Multi-Tenancy](docs/technical-deep-dive/09_SECURITY_AND_MULTITENANCY.md)**
+- **[Infrastructure & Deployment](docs/technical-deep-dive/10_INFRASTRUCTURE_AND_DEPLOYMENT.md)** · **[User Manual](docs/technical-deep-dive/11_APPLICATION_USER_MANUAL.md)** · **[12 End-to-End Scenarios](docs/technical-deep-dive/12_END_TO_END_SCENARIOS.md)** · **[Debugging & Testing](docs/technical-deep-dive/13_DEBUGGING_TESTING_MAINTENANCE.md)**
+- **[Component Index](docs/technical-deep-dive/PROJECT_COMPONENT_INDEX.md)** · **[Feature Implementation Matrix](docs/technical-deep-dive/FEATURE_IMPLEMENTATION_MATRIX.md)** · **[Glossary](docs/technical-deep-dive/PROJECT_GLOSSARY.md)**
+
+---
+
+## Quality Verification
 
 ```bash
-# Backend checks (Ruff, strict Mypy, 25 Pytest tests incl. AI eval gates & n8n validator)
 cd backend
-ruff check app tests migrations
-mypy app tests
-pytest -v
-python -m app.evaluation.runner
+pytest -q                 # 29 passed
+ruff check app tests      # All checks passed
+mypy app                  # 0 issues across 113 source files
 
-# Frontend checks
-cd frontend
-npm run typecheck
-npm run build
+cd ../frontend
+npm run build             # TypeScript + Vite production bundle
 ```
+
+---
+
+## Production Hardening Roadmap (Honest Current Gaps)
+
+Documented transparently in [FEATURE_IMPLEMENTATION_MATRIX.md](docs/technical-deep-dive/FEATURE_IMPLEMENTATION_MATRIX.md):
+- Enforce JWT/RBAC (`require_permission`) + `X-Service-API-Key` across all operational endpoints (currently enforced on `/auth/me` and `PATCH /auth/users/{id}`) and add PostgreSQL Row-Level Security (RLS).
+- Migrate `SlidingWindowRateLimiter` from process-local memory to `omnisupport_redis` (currently readiness-checked only).
+- Push Hybrid RAG cosine (`<=>` HNSW) and `ts_rank_cd` (GIN) scoring into PostgreSQL SQL above ~1,000 chunks/tenant and add binary PDF extraction to `/knowledge/upload-text`.
+- Add PostgreSQL `EXCLUDE USING gist` overlap constraint for same-millisecond partial-overlap concurrency and an outbound channel retry Dead Letter Queue (DLQ).
