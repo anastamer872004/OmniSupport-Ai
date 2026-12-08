@@ -1,0 +1,27 @@
+services:
+  - type: web
+    name: omniclinic-ai
+    runtime: docker
+    plan: free
+    dockerfilePath: ./infrastructure/hf_space/Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: DEMO_TENANT_SLUG
+        value: nile-dental
+      - key: DATABASE_URL
+        value: sqlite+aiosqlite:////tmp/omniclinic.db
+      - key: LLM_PROVIDER
+        value: auto
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: CORS_ORIGINS
+        value: "*"
+      - key: OUTBOUND_DELIVERY_ENABLED
+        value: "false"
+      - key: TELEGRAM_POLLING_ENABLED
+        value: "false"

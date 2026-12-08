@@ -10,6 +10,8 @@
 [![Tests](https://img.shields.io/badge/Pytest-29%20Passed-2EA44F)](backend/tests)
 [![Typing](https://img.shields.io/badge/Mypy-0%20Issues%20(113%20Files)-blue)](backend/pyproject.toml)
 
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/anastamer872004/OmniSupport-Ai)
+
 ---
 
 ## System Architecture
@@ -105,6 +107,13 @@ docker compose up -d --build
 | **Doctor (`doctor`)** | `doctor@nilesmile.clinic` | `Doctor123!` |
 
 *(To enable live Gemini responses, set `GEMINI_API_KEY` in `.env` and recreate the backend container; without a key, the platform runs deterministically via `MockLLMProvider` and hash embeddings.)*
+
+### Free Cloud Deployment (Render / Railway / Koyeb)
+
+The repository includes a verified single-container multi-stage Dockerfile ([`infrastructure/hf_space/Dockerfile`](infrastructure/hf_space/Dockerfile)) that serves both the React Dashboard and FastAPI backend on `${PORT:-7860}` with auto-seeded SQLite (or external PostgreSQL via `DATABASE_URL`) plus a 1-click [`render.yaml`](render.yaml) Blueprint:
+
+1. **Render (Free Docker Web Service — 1 Click):** Click **Deploy to Render** above (or go to [render.com/deploy](https://render.com/deploy?repo=https://github.com/anastamer872004/OmniSupport-Ai)), authorize your GitHub repo, optionally paste `GEMINI_API_KEY` (leave blank for deterministic mock mode), and click **Apply**.
+2. **Koyeb / Railway:** Create a new Docker service pointing to `https://github.com/anastamer872004/OmniSupport-Ai` with Dockerfile path `infrastructure/hf_space/Dockerfile` and health check `/api/v1/health`.
 
 ---
 
