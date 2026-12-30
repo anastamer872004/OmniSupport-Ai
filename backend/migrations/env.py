@@ -1,6 +1,7 @@
 """Alembic async migration environment."""
 
 import asyncio
+import os
 from logging.config import fileConfig
 
 from alembic import context
@@ -10,7 +11,18 @@ from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from app.core.config import get_settings
 from app.database.base import Base
-from app.models import commerce, conversation, knowledge, telemetry, tenant  # noqa: F401
+from app.models import (  # noqa: F401
+    appointment,
+    auth,
+    automation,
+    business,
+    commerce,
+    conversation,
+    crm,
+    knowledge,
+    telemetry,
+    tenant,
+)
 
 config = context.config
 if config.config_file_name is not None:
@@ -20,7 +32,13 @@ target_metadata = Base.metadata
 
 
 def get_database_url() -> str:
-    """Resolve runtime DATABASE_URL from application settings."""
+    """Resolve runtime DATABASE_URL from explicit Alembic config, env var, or settings."""
+    configured = config.get_main_option("sqlalchemy.url")
+    if configured and configured != "driver://user:pass@localhost/dbname":
+        return configured
+    env_url = os.getenv("DATABASE_URL")
+    if env_url:
+        return env_url
     return get_settings().database_url
 
 

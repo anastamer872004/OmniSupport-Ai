@@ -9,6 +9,7 @@ from app.core.constants import FollowUpStatus, FollowUpType, NotificationSeverit
 from app.core.exceptions import ResourceNotFoundError
 from app.models.crm import CustomerNote, FollowUp, Notification, Review
 from app.models.tenant import Customer
+from app.repositories.appointment_repository import AppointmentRepository
 from app.repositories.business_repository import BusinessRepository
 from app.repositories.conversation_repository import ConversationRepository
 from app.repositories.crm_repository import CRMRepository
@@ -36,6 +37,7 @@ class CRMService:
         self._crm = CRMRepository(session)
         self._business = BusinessRepository(session)
         self._conversations = ConversationRepository(session)
+        self._appointment_repo = AppointmentRepository(session)
         self._appointments = AppointmentService(session)
 
     async def list_customers(
@@ -48,7 +50,7 @@ class CRMService:
         customers = await self._crm.list_customers(
             tenant_id=tenant_id, search=search, lifecycle_status=lifecycle_status
         )
-        all_appts = await self._appointments.list_enriched(tenant_id=tenant_id)
+        all_appts = await self._appointment_repo.list_appointments(tenant_id=tenant_id)
         counts: dict[UUID, int] = {}
         for appt in all_appts:
             counts[appt.customer_id] = counts.get(appt.customer_id, 0) + 1
@@ -188,11 +190,14 @@ class CRMService:
         return self._followup_to_dto(row, customer.display_name or customer.external_user_id)
 
     async def list_followups(self, tenant_id: UUID, status: str | None = None) -> list[FollowUpDTO]:
-        """List follow-ups enriched with customer display names."""
+        """List follow-ups enriched with customer display names using batch lookup."""
         rows = await self._crm.list_followups(tenant_id, status=status)
+        if not rows:
+            return []
+        customers = {c.id: c for c in await self._crm.list_customers(tenant_id, limit=500)}
         output: list[FollowUpDTO] = []
         for row in rows:
-            cust = await self._crm.get_customer_by_id(tenant_id, row.customer_id)
+            cust = customers.get(row.customer_id)
             name = (cust.display_name or cust.external_user_id) if cust else "Unknown"
             output.append(self._followup_to_dto(row, name))
         return output
@@ -283,11 +288,14 @@ class CRMService:
         return self._review_to_dto(review, customer.display_name or customer.external_user_id)
 
     async def list_reviews(self, tenant_id: UUID) -> list[ReviewDTO]:
-        """List all reviews enriched with patient display names."""
+        """List all reviews enriched with patient display names using batch lookup."""
         rows = await self._crm.list_reviews(tenant_id)
+        if not rows:
+            return []
+        customers = {c.id: c for c in await self._crm.list_customers(tenant_id, limit=500)}
         output: list[ReviewDTO] = []
         for row in rows:
-            cust = await self._crm.get_customer_by_id(tenant_id, row.customer_id)
+            cust = customers.get(row.customer_id)
             name = (cust.display_name or cust.external_user_id) if cust else "Unknown"
             output.append(self._review_to_dto(row, name))
         return output

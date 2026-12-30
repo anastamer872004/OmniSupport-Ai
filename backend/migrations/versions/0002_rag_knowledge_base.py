@@ -21,7 +21,9 @@ EMBEDDING_DIMENSIONS = 256
 
 def upgrade() -> None:
     """Create knowledge_documents, document_chunks with pgvector & tsvector, and trace cols."""
-    op.execute("CREATE EXTENSION IF NOT EXISTS vector")
+    is_postgres = op.get_bind().dialect.name == "postgresql"
+    if is_postgres:
+        op.execute("CREATE EXTENSION IF NOT EXISTS vector")
 
     op.create_table(
         "knowledge_documents",
@@ -66,21 +68,26 @@ def upgrade() -> None:
         sa.Column("content", sa.Text(), nullable=False),
         sa.Column("normalized_content", sa.Text(), nullable=False),
         sa.Column("token_count", sa.Integer(), nullable=False),
-        sa.Column("embedding", Vector(EMBEDDING_DIMENSIONS), nullable=False),
+        sa.Column(
+            "embedding",
+            Vector(EMBEDDING_DIMENSIONS) if is_postgres else sa.JSON(),
+            nullable=False,
+        ),
         sa.Column("metadata_json", sa.JSON(), nullable=False),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
     )
     op.create_index("ix_doc_chunks_tenant_id", "document_chunks", ["tenant_id"])
     op.create_index("ix_doc_chunks_document_id", "document_chunks", ["document_id"])
-    op.execute(
-        "CREATE INDEX ix_doc_chunks_fts ON document_chunks "
-        "USING GIN (to_tsvector('simple', normalized_content))"
-    )
-    op.execute(
-        "CREATE INDEX ix_doc_chunks_embedding_hnsw ON document_chunks "
-        "USING hnsw (embedding vector_cosine_ops)"
-    )
+    if is_postgres:
+        op.execute(
+            "CREATE INDEX ix_doc_chunks_fts ON document_chunks "
+            "USING GIN (to_tsvector('simple', normalized_content))"
+        )
+        op.execute(
+            "CREATE INDEX ix_doc_chunks_embedding_hnsw ON document_chunks "
+            "USING hnsw (embedding vector_cosine_ops)"
+        )
 
     op.add_column("ai_traces", sa.Column("rewritten_query", sa.String(length=512), nullable=True))
     op.add_column(

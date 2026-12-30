@@ -398,6 +398,12 @@ def downgrade() -> None:
         "users",
     ):
         op.drop_table(table)
+    for idx in (
+        "ix_customers_lifecycle_status",
+        "ix_customers_email",
+        "ix_customers_phone",
+    ):
+        op.drop_index(idx, table_name="customers")
     for col in (
         "last_contacted_at",
         "opt_out_followups",

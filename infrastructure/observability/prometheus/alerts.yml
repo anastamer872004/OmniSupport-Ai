@@ -1,0 +1,77 @@
+groups:
+  - name: omniclinic_api_and_ai_alerts
+    interval: 30s
+    rules:
+      - alert: HighApiErrorRate
+        expr: |
+          (
+            sum(rate(omniclinic_http_requests_total{status_code=~"5.."}[5m]))
+            /
+            clamp_min(sum(rate(omniclinic_http_requests_total[5m])), 1e-6)
+          ) > 0.05
+        for: 3m
+        labels:
+          severity: critical
+        annotations:
+          summary: "OmniClinic API 5xx error rate exceeds 5%"
+          description: "More than 5% of HTTP requests returned 5xx over the last 5 minutes."
+
+      - alert: HighApiP95Latency
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum(rate(omniclinic_http_request_duration_seconds_bucket{route!="/metrics"}[5m])) by (le)
+          ) > 2.5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "OmniClinic API p95 latency exceeds 2.5 seconds"
+          description: "p95 HTTP request latency remained above 2.5s for 5 consecutive minutes."
+
+      - alert: AiProviderOutage
+        expr: max(omniclinic_circuit_breaker_state{name="gemini_llm"}) == 2
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Gemini LLM circuit breaker is OPEN"
+          description: "Upstream Gemini provider failed consecutively; traffic is running on fallback."
+
+      - alert: DatabasePoolExhausted
+        expr: |
+          omniclinic_db_pool_connections{state="checked_out"} > 0
+          and omniclinic_db_pool_connections{state="overflow"} >= 15
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "PostgreSQL connection pool near overflow saturation"
+          description: "SQLAlchemy async pool overflow exceeded 15 connections for 2 minutes."
+
+      - alert: RedisUnreachable
+        expr: omniclinic_redis_healthy == 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Redis dependency unreachable (degraded mode)"
+          description: "Rate limiting and caching fell back to bounded local memory."
+
+      - alert: ExcessiveProviderRetryRate
+        expr: sum(rate(omniclinic_ai_provider_retries_total[5m])) > 0.5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Elevated AI provider retry rate"
+          description: "Upstream LLM retries exceeded 0.5/sec over 5 minutes (possible quota/429 pressure)."
+
+      - alert: BackgroundWorkerBacklog
+        expr: omniclinic_worker_tasks_active > 25
+        for: 3m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Supervised background worker queue near concurrency limit"
+          description: "More than 25 concurrent background webhook tasks active (cap 32)."

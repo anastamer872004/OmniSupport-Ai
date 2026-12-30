@@ -103,7 +103,5 @@ async def test_tenant_isolation_blocks_cross_tenant_conversation_access(
     )
     conv_id = created.json()["conversation_id"]
 
-    cross_tenant = await api_client.get(
-        f"/api/v1/conversations/{conv_id}?tenant_slug=other-store"
-    )
+    cross_tenant = await api_client.get(f"/api/v1/conversations/{conv_id}?tenant_slug=other-store")
     assert cross_tenant.status_code == 404

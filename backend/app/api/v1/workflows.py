@@ -8,13 +8,18 @@ from fastapi import APIRouter, Depends, Query, status
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.dependencies import get_app_settings, get_db_session
+from app.api.dependencies import (
+    authorize_tenant_access,
+    get_app_settings,
+    get_db_session,
+    get_optional_principal,
+)
 from app.core.config import Settings
 from app.core.constants import WorkflowExecutionStatus
 from app.core.exceptions import ResourceNotFoundError
+from app.core.security import AuthenticatedPrincipal
 from app.models.automation import WorkflowExecution
 from app.repositories.automation_repository import AutomationRepository
-from app.repositories.tenant_repository import TenantRepository
 from app.schemas.crm import (
     IntegrationConfigDTO,
     IntegrationUpdateRequest,
@@ -34,21 +39,21 @@ class WorkflowToggleRequest(BaseModel):
     config_json: dict[str, Any] | None = None
 
 
-async def _resolve_tenant_id(session: AsyncSession, tenant_slug: str) -> UUID:
-    tenant = await TenantRepository(session).get_by_slug(tenant_slug)
-    if tenant is None:
-        raise ResourceNotFoundError(f"Tenant '{tenant_slug}' was not found.")
-    return tenant.id
-
-
 @router.get("/workflows", response_model=list[WorkflowRegistryDTO])
 async def list_workflows(
     tenant_slug: str = Query(default="nile-dental", min_length=2, max_length=64),
+    principal: AuthenticatedPrincipal | None = Depends(get_optional_principal),
     session: AsyncSession = Depends(get_db_session),
     settings: Settings = Depends(get_app_settings),
 ) -> list[WorkflowRegistryDTO]:
-    """List all 16 modular n8n workflows with execution statistics and editor links."""
-    tenant_id = await _resolve_tenant_id(session, tenant_slug)
+    """List modular n8n workflows with execution statistics and editor links."""
+    tenant_id = await authorize_tenant_access(
+        session=session,
+        tenant_slug=tenant_slug,
+        principal=principal,
+        settings=settings,
+        permission="workflows:read",
+    )
     repo = AutomationRepository(session)
     workflows = await repo.list_workflows(tenant_id)
     executions = await repo.list_executions(tenant_id, limit=500)
@@ -103,10 +108,18 @@ async def update_workflow(
     workflow_id: UUID,
     payload: WorkflowToggleRequest,
     tenant_slug: str = Query(default="nile-dental", min_length=2, max_length=64),
+    principal: AuthenticatedPrincipal | None = Depends(get_optional_principal),
+    settings: Settings = Depends(get_app_settings),
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, Any]:
     """Toggle a workflow active/inactive or link its live n8n workflow ID."""
-    tenant_id = await _resolve_tenant_id(session, tenant_slug)
+    tenant_id = await authorize_tenant_access(
+        session=session,
+        tenant_slug=tenant_slug,
+        principal=principal,
+        settings=settings,
+        permission="workflows:write",
+    )
     wf = await AutomationRepository(session).get_workflow_by_id(tenant_id, workflow_id)
     if wf is None:
         raise ResourceNotFoundError(f"Workflow '{workflow_id}' was not found.")
@@ -125,10 +138,18 @@ async def list_workflow_executions(
     tenant_slug: str = Query(default="nile-dental", min_length=2, max_length=64),
     workflow_id: UUID | None = Query(default=None),
     limit: int = Query(default=60, ge=1, le=200),
+    principal: AuthenticatedPrincipal | None = Depends(get_optional_principal),
+    settings: Settings = Depends(get_app_settings),
     session: AsyncSession = Depends(get_db_session),
 ) -> list[WorkflowExecutionDTO]:
     """List recent n8n workflow executions and error traces."""
-    tenant_id = await _resolve_tenant_id(session, tenant_slug)
+    tenant_id = await authorize_tenant_access(
+        session=session,
+        tenant_slug=tenant_slug,
+        principal=principal,
+        settings=settings,
+        permission="workflows:read",
+    )
     repo = AutomationRepository(session)
     workflows = {w.id: w.name for w in await repo.list_workflows(tenant_id)}
     rows = await repo.list_executions(tenant_id, workflow_id=workflow_id, limit=limit)
@@ -150,10 +171,18 @@ async def record_workflow_execution(
     workflow_id: UUID,
     payload: WorkflowExecutionCreateRequest,
     tenant_slug: str = Query(default="nile-dental", min_length=2, max_length=64),
+    principal: AuthenticatedPrincipal | None = Depends(get_optional_principal),
+    settings: Settings = Depends(get_app_settings),
     session: AsyncSession = Depends(get_db_session),
 ) -> WorkflowExecutionDTO:
     """Record an execution from n8n or trigger a manual test run from Dashboard."""
-    tenant_id = await _resolve_tenant_id(session, tenant_slug)
+    tenant_id = await authorize_tenant_access(
+        session=session,
+        tenant_slug=tenant_slug,
+        principal=principal,
+        settings=settings,
+        permission="workflows:write",
+    )
     repo = AutomationRepository(session)
     wf = await repo.get_workflow_by_id(tenant_id, workflow_id)
     if wf is None:
@@ -182,10 +211,18 @@ async def record_workflow_execution(
 @router.get("/integrations", response_model=list[IntegrationConfigDTO])
 async def list_integrations(
     tenant_slug: str = Query(default="nile-dental", min_length=2, max_length=64),
+    principal: AuthenticatedPrincipal | None = Depends(get_optional_principal),
+    settings: Settings = Depends(get_app_settings),
     session: AsyncSession = Depends(get_db_session),
 ) -> list[IntegrationConfigDTO]:
     """List communication channels, n8n, email, and AI provider integrations."""
-    tenant_id = await _resolve_tenant_id(session, tenant_slug)
+    tenant_id = await authorize_tenant_access(
+        session=session,
+        tenant_slug=tenant_slug,
+        principal=principal,
+        settings=settings,
+        permission="workflows:read",
+    )
     rows = await AutomationRepository(session).list_integrations(tenant_id)
     return [IntegrationConfigDTO.model_validate(r) for r in rows]
 
@@ -195,10 +232,18 @@ async def update_integration(
     provider: str,
     payload: IntegrationUpdateRequest,
     tenant_slug: str = Query(default="nile-dental", min_length=2, max_length=64),
+    principal: AuthenticatedPrincipal | None = Depends(get_optional_principal),
+    settings: Settings = Depends(get_app_settings),
     session: AsyncSession = Depends(get_db_session),
 ) -> IntegrationConfigDTO:
     """Update non-secret integration toggles and configuration."""
-    tenant_id = await _resolve_tenant_id(session, tenant_slug)
+    tenant_id = await authorize_tenant_access(
+        session=session,
+        tenant_slug=tenant_slug,
+        principal=principal,
+        settings=settings,
+        permission="workflows:write",
+    )
     row = await AutomationRepository(session).get_integration_by_provider(tenant_id, provider)
     if row is None:
         raise ResourceNotFoundError(f"Integration '{provider}' was not found.")

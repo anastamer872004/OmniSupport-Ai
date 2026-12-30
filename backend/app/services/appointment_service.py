@@ -1,6 +1,7 @@
-"""Appointment booking, availability calculation, rescheduling, and cancellation service."""
+"""Appointment booking, availability, rescheduling, and cancellation with batch hydration."""
 
-from datetime import UTC, date, datetime, time, timedelta, tzinfo
+from datetime import UTC, date, datetime, time, timedelta
+from secrets import token_hex
 from uuid import UUID
 
 from sqlalchemy.exc import IntegrityError
@@ -18,17 +19,18 @@ from app.core.constants import (
 from app.core.exceptions import ConflictError, ResourceNotFoundError, ValidationError
 from app.core.timezone import TimezoneResolver
 from app.models.appointment import Appointment
-from app.models.business import BusinessProfile, Service, StaffAvailability, StaffMember
+from app.models.business import BusinessProfile, Service, StaffMember
 from app.models.crm import FollowUp, Notification
 from app.models.tenant import Customer
 from app.repositories.appointment_repository import AppointmentRepository
 from app.repositories.business_repository import BusinessRepository
 from app.repositories.crm_repository import CRMRepository
 from app.schemas.clinic import AppointmentDTO, AvailableSlotDTO
+from app.services.availability_calculator import AvailabilitySlotCalculator
 
 
 class AppointmentService:
-    """Owns all booking rules, timezone conversion, and double-booking prevention."""
+    """Owns all booking rules, batch DTO hydration (no N+1), and double-booking prevention."""
 
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
@@ -43,7 +45,7 @@ class AppointmentService:
         service_id: UUID | None = None,
         staff_id: UUID | None = None,
     ) -> list[AvailableSlotDTO]:
-        """Compute real-time bookable slots respecting staff hours, duration, and bookings."""
+        """Compute real-time bookable slots using batch-loaded availability rules."""
         profile = await self._business.get_profile(tenant_id)
         tz_name = profile.timezone if profile else "Africa/Cairo"
         tz = TimezoneResolver.resolve(tz_name)
@@ -62,15 +64,19 @@ class AppointmentService:
         )
         active_bookings = [b for b in day_bookings if b.status in ACTIVE_APPOINTMENT_STATUSES]
 
-        slots: list[AvailableSlotDTO] = []
+        all_rules = await self._business.list_staff_availability(tenant_id)
         weekday = target_date.weekday()
+        rules_by_staff = {
+            r.staff_id: r for r in all_rules if r.day_of_week == weekday and r.is_active
+        }
+
+        slots: list[AvailableSlotDTO] = []
         for member in staff_list:
-            rules = await self._business.list_staff_availability(tenant_id, member.id)
-            day_rule = next((r for r in rules if r.day_of_week == weekday and r.is_active), None)
+            day_rule = rules_by_staff.get(member.id)
             if day_rule is None:
                 continue
             slots.extend(
-                self._build_staff_day_slots(
+                AvailabilitySlotCalculator.build_staff_day_slots(
                     member=member,
                     service=service,
                     rule=day_rule,
@@ -103,7 +109,7 @@ class AppointmentService:
         customer, staff, service, profile = await self._load_booking_entities(
             tenant_id, customer_id, staff_id, service_id
         )
-        start_utc = self._ensure_utc(start_time)
+        start_utc = AvailabilitySlotCalculator.ensure_utc(start_time)
         end_utc = start_utc + timedelta(minutes=service.duration_minutes)
 
         await self._validate_schedule_and_conflicts(
@@ -151,7 +157,7 @@ class AppointmentService:
             channel=source_channel.value,
         )
         await self._session.commit()
-        return await self.to_dto(tenant_id, appointment)
+        return self._build_dto(appointment, customer, staff, service)
 
     async def reschedule_appointment(
         self,
@@ -175,7 +181,7 @@ class AppointmentService:
             raise ResourceNotFoundError("Associated doctor or service was not found.")
 
         profile = await self._business.get_profile(tenant_id)
-        start_utc = self._ensure_utc(new_start_time)
+        start_utc = AvailabilitySlotCalculator.ensure_utc(new_start_time)
         end_utc = start_utc + timedelta(minutes=service.duration_minutes)
 
         await self._validate_schedule_and_conflicts(
@@ -281,7 +287,7 @@ class AppointmentService:
         start_after: datetime | None = None,
         start_before: datetime | None = None,
     ) -> list[AppointmentDTO]:
-        """Return enriched appointment DTOs joined with patient, doctor, and service names."""
+        """Batch-hydrate appointment DTOs in O(1) queries instead of N+1 lookups."""
         rows = await self._appointments.list_appointments(
             tenant_id=tenant_id,
             staff_id=staff_id,
@@ -291,13 +297,35 @@ class AppointmentService:
             start_after=start_after,
             start_before=start_before,
         )
-        return [await self.to_dto(tenant_id, row) for row in rows]
+        if not rows:
+            return []
+        customers = {c.id: c for c in await self._crm.list_customers(tenant_id, limit=500)}
+        staff_map = {s.id: s for s in await self._business.list_staff(tenant_id)}
+        service_map = {s.id: s for s in await self._business.list_services(tenant_id)}
+        return [
+            self._build_dto(
+                row,
+                customers.get(row.customer_id),
+                staff_map.get(row.staff_id),
+                service_map.get(row.service_id),
+            )
+            for row in rows
+        ]
 
     async def to_dto(self, tenant_id: UUID, appt: Appointment) -> AppointmentDTO:
-        """Hydrate an Appointment ORM row with customer, staff, and service metadata."""
+        """Hydrate a single Appointment ORM row with customer, staff, and service metadata."""
         customer = await self._crm.get_customer_by_id(tenant_id, appt.customer_id)
         staff = await self._business.get_staff_by_id(tenant_id, appt.staff_id)
         service = await self._business.get_service_by_id(tenant_id, appt.service_id)
+        return self._build_dto(appt, customer, staff, service)
+
+    @staticmethod
+    def _build_dto(
+        appt: Appointment,
+        customer: Customer | None,
+        staff: StaffMember | None,
+        service: Service | None,
+    ) -> AppointmentDTO:
         duration = service.duration_minutes if service else 30
         return AppointmentDTO(
             id=appt.id,
@@ -312,8 +340,8 @@ class AppointmentService:
             service_id=appt.service_id,
             service_name=service.name if service else "Dental Service",
             duration_minutes=duration,
-            start_time=self._ensure_utc(appt.start_time),
-            end_time=self._ensure_utc(appt.end_time),
+            start_time=AvailabilitySlotCalculator.ensure_utc(appt.start_time),
+            end_time=AvailabilitySlotCalculator.ensure_utc(appt.end_time),
             status=AppointmentStatus(appt.status),
             price_egp=appt.price_egp,
             source_channel=appt.source_channel,
@@ -322,7 +350,7 @@ class AppointmentService:
             reschedule_reason=appt.reschedule_reason,
             reminder_sent=appt.reminder_sent,
             feedback_requested=appt.feedback_requested,
-            created_at=self._ensure_utc(appt.created_at),
+            created_at=AvailabilitySlotCalculator.ensure_utc(appt.created_at),
         )
 
     async def _load_booking_entities(
@@ -363,8 +391,8 @@ class AppointmentService:
                 raise ValidationError(
                     f"{staff.name} is not available on {local_start.strftime('%A')}."
                 )
-            win_start = self._parse_hhmm(day_rule.start_time)
-            win_end = self._parse_hhmm(day_rule.end_time)
+            win_start = AvailabilitySlotCalculator.parse_hhmm(day_rule.start_time)
+            win_end = AvailabilitySlotCalculator.parse_hhmm(day_rule.end_time)
             if local_start.time() < win_start or local_end.time() > win_end:
                 raise ValidationError(
                     f"{staff.name} works {day_rule.start_time}-{day_rule.end_time} "
@@ -425,49 +453,6 @@ class AppointmentService:
             )
         )
 
-    def _build_staff_day_slots(
-        self,
-        member: StaffMember,
-        service: Service,
-        rule: StaffAvailability,
-        target_date: date,
-        tz: tzinfo,
-        tz_name: str,
-        active_bookings: list[Appointment],
-    ) -> list[AvailableSlotDTO]:
-        step = max(15, rule.slot_duration_minutes)
-        cursor_local = datetime.combine(target_date, self._parse_hhmm(rule.start_time), tzinfo=tz)
-        limit_local = datetime.combine(target_date, self._parse_hhmm(rule.end_time), tzinfo=tz)
-        staff_bookings = [b for b in active_bookings if b.staff_id == member.id]
-        result: list[AvailableSlotDTO] = []
-
-        while cursor_local + timedelta(minutes=service.duration_minutes) <= limit_local:
-            slot_end_local = cursor_local + timedelta(minutes=service.duration_minutes)
-            start_utc = cursor_local.astimezone(UTC)
-            end_utc = slot_end_local.astimezone(UTC)
-            overlaps = any(
-                self._ensure_utc(b.start_time) < end_utc
-                and self._ensure_utc(b.end_time) > start_utc
-                for b in staff_bookings
-            )
-            if not overlaps:
-                result.append(
-                    AvailableSlotDTO(
-                        staff_id=member.id,
-                        staff_name=member.name,
-                        service_id=service.id,
-                        service_name=service.name,
-                        start_time_utc=start_utc,
-                        end_time_utc=end_utc,
-                        local_date=target_date.isoformat(),
-                        local_start_time=cursor_local.strftime("%H:%M"),
-                        local_end_time=slot_end_local.strftime("%H:%M"),
-                        timezone=tz_name,
-                    )
-                )
-            cursor_local += timedelta(minutes=step)
-        return result
-
     async def _resolve_service(self, tenant_id: UUID, service_id: UUID | None) -> Service | None:
         if service_id is not None:
             return await self._business.get_service_by_id(tenant_id, service_id)
@@ -483,18 +468,5 @@ class AppointmentService:
         return await self._business.list_staff(tenant_id, active_only=True)
 
     @staticmethod
-    def _parse_hhmm(raw: str) -> time:
-        hour_str, minute_str = raw.split(":")
-        return time(hour=int(hour_str), minute=int(minute_str))
-
-    @staticmethod
-    def _ensure_utc(dt: datetime) -> datetime:
-        if dt.tzinfo is None:
-            return dt.replace(tzinfo=UTC)
-        return dt.astimezone(UTC)
-
-    @staticmethod
     def _generate_booking_code(start_utc: datetime) -> str:
-        from secrets import token_hex
-
         return f"APT-{start_utc.strftime('%m%d')}-{token_hex(2).upper()}"

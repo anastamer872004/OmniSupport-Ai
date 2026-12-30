@@ -1,10 +1,10 @@
-"""FastAPI application factory, lifecycle management, and middleware."""
+"""FastAPI application factory, lifecycle management, observability, and exception handlers."""
 
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from uuid import uuid4
 
+import httpx
 from fastapi import FastAPI, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -14,11 +14,11 @@ from app.ai.guardrails import InputGuardrail
 from app.ai.memory import ConversationMemoryManager
 from app.ai.pipeline import SupportAIPipeline
 from app.ai.providers.factory import LLMProviderFactory
+from app.api.middleware import register_production_middleware
 from app.api.v1.router import api_v1_router
 from app.channels.registry import ChannelAdapterRegistry
 from app.channels.telegram_poller import TelegramPollingWorker
 from app.core.config import Settings, get_settings
-from app.core.constants import CORRELATION_ID_HEADER
 from app.core.exceptions import (
     AuthenticationError,
     AuthorizationError,
@@ -28,9 +28,13 @@ from app.core.exceptions import (
     TenantIsolationError,
     ValidationError,
 )
-from app.core.logging import LoggingConfigurator, correlation_id_ctx
-from app.core.security import JWTTokenService, SlidingWindowRateLimiter
+from app.core.logging import LoggingConfigurator
+from app.core.redis_client import DistributedRateLimiter, RedisManager, TenantCacheService
+from app.core.resilience import BackgroundTaskSupervisor, CircuitBreaker
+from app.core.security import JWTTokenService
 from app.database.session import DatabaseSessionManager
+from app.observability.metrics import get_metrics
+from app.observability.tracing import TracingConfigurator
 from app.rag.embeddings import EmbeddingProviderFactory
 from app.rag.query_rewriter import ContextualQueryRewriter
 from app.rag.reranker import CrossSignalReranker
@@ -46,12 +50,40 @@ def create_app(
     settings: Settings | None = None,
     db_manager: DatabaseSessionManager | None = None,
     seed_on_startup: bool = True,
+    redis_manager: RedisManager | None = None,
 ) -> FastAPI:
     """Create and configure a FastAPI instance with full dependency injection."""
     active_settings = settings or get_settings()
-    LoggingConfigurator.configure(active_settings.log_level)
+    LoggingConfigurator.configure(
+        level=active_settings.log_level,
+        service_name=active_settings.otel_service_name,
+    )
+    TracingConfigurator.configure(
+        service_name=active_settings.otel_service_name,
+        otlp_endpoint=active_settings.otel_exporter_otlp_endpoint,
+    )
 
-    active_db = db_manager or DatabaseSessionManager(active_settings.database_url)
+    active_db = db_manager or DatabaseSessionManager(
+        active_settings.database_url,
+        pool_size=active_settings.db_pool_size,
+        max_overflow=active_settings.db_max_overflow,
+        pool_timeout=active_settings.db_pool_timeout_seconds,
+        pool_recycle=active_settings.db_pool_recycle_seconds,
+    )
+    active_redis = redis_manager or RedisManager(
+        redis_url=active_settings.redis_url,
+        socket_timeout_seconds=active_settings.redis_socket_timeout_seconds,
+    )
+    http_client = httpx.AsyncClient(
+        timeout=10.0,
+        limits=httpx.Limits(max_connections=100, max_keepalive_connections=20),
+    )
+    task_supervisor = BackgroundTaskSupervisor(max_concurrent=32)
+    tenant_cache = TenantCacheService(
+        redis_manager=active_redis,
+        default_ttl_seconds=active_settings.redis_cache_ttl_seconds,
+    )
+
     primary_llm = LLMProviderFactory.create_primary(active_settings)
     fallback_llm = LLMProviderFactory.create_fallback()
     embedding_provider = EmbeddingProviderFactory.create(active_settings)
@@ -73,11 +105,21 @@ def create_app(
         settings=active_settings,
         db_manager=active_db,
         llm_provider=primary_llm,
+        redis_manager=active_redis,
+        task_supervisor=task_supervisor,
     )
 
     channel_registry = ChannelAdapterRegistry.from_settings(active_settings)
     escalation_notifier = EscalationWebhookNotifier(
-        webhook_url=active_settings.n8n_escalation_webhook_url
+        webhook_url=active_settings.n8n_escalation_webhook_url,
+        http_client=http_client,
+        task_supervisor=task_supervisor,
+        allow_private_urls=active_settings.allow_private_webhook_urls,
+        circuit_breaker=CircuitBreaker(
+            name="n8n_escalation_webhook",
+            failure_threshold=active_settings.circuit_breaker_failure_threshold,
+            recovery_timeout_seconds=active_settings.circuit_breaker_recovery_seconds,
+        ),
     )
     telegram_poller: TelegramPollingWorker | None = None
     if active_settings.telegram_polling_enabled and active_settings.telegram_bot_token.strip():
@@ -100,22 +142,31 @@ def create_app(
                         embedding_provider=embedding_provider,
                     ).seed_demo_data(active_settings.demo_tenant_slug)
             except Exception as exc:
-                logger.warning("Startup demo seed skipped: %s", exc)
+                logger.warning("Startup demo seed skipped: %s", type(exc).__name__)
         if telegram_poller is not None:
             telegram_poller.start()
         yield
         if telegram_poller is not None:
             await telegram_poller.stop()
+        await task_supervisor.shutdown(timeout_seconds=5.0)
+        await http_client.aclose()
+        if redis_manager is None:
+            await active_redis.close()
+        TracingConfigurator.shutdown()
         if db_manager is None:
             await active_db.close()
 
     app = FastAPI(
         title=active_settings.app_name,
-        version="1.0.0",
+        version="1.1.0",
         lifespan=lifespan,
     )
     app.state.settings = active_settings
     app.state.db_manager = active_db
+    app.state.redis_manager = active_redis
+    app.state.tenant_cache = tenant_cache
+    app.state.http_client = http_client
+    app.state.task_supervisor = task_supervisor
     app.state.ai_pipeline = ai_pipeline
     app.state.embedding_provider = embedding_provider
     app.state.rag_retriever = rag_retriever
@@ -126,51 +177,46 @@ def create_app(
         secret=active_settings.jwt_secret,
         expire_minutes=active_settings.jwt_expire_minutes,
     )
-    app.state.rate_limiter = SlidingWindowRateLimiter(
+    app.state.rate_limiter = DistributedRateLimiter(
         max_requests=active_settings.rate_limit_per_minute,
         window_seconds=60,
+        redis_manager=active_redis,
     )
 
     app.add_middleware(
         CORSMiddleware,
         allow_origins=active_settings.cors_origin_list,
         allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=[
+            "Authorization",
+            "Content-Type",
+            "X-Correlation-ID",
+            "X-Request-ID",
+            "X-Idempotency-Key",
+        ],
     )
-    _register_middleware(app)
+    register_production_middleware(app)
     _register_exception_handlers(app)
+    _register_metrics_endpoint(app, active_settings)
     app.include_router(api_v1_router, prefix=active_settings.api_prefix)
     return app
 
 
-def _register_middleware(app: FastAPI) -> None:
-    """Attach correlation ID propagation and sliding-window rate limiting middleware."""
+def _register_metrics_endpoint(app: FastAPI, settings: Settings) -> None:
+    """Expose Prometheus scrape endpoint at /metrics when enabled."""
+    if not settings.metrics_enabled:
+        return
 
-    @app.middleware("http")
-    async def correlation_id_middleware(
-        request: Request,
-        call_next: Callable[[Request], Awaitable[Response]],
-    ) -> Response:
-        client_host = request.client.host if request.client else "unknown"
-        limiter: SlidingWindowRateLimiter = request.app.state.rate_limiter
-        if request.app.state.settings.app_env != "test" and not limiter.allow(client_host):
-            return JSONResponse(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                content={"error": "rate_limit_exceeded", "detail": "Too many requests."},
-            )
-        correlation_id = request.headers.get(CORRELATION_ID_HEADER) or str(uuid4())
-        token = correlation_id_ctx.set(correlation_id)
-        try:
-            response = await call_next(request)
-            response.headers[CORRELATION_ID_HEADER] = correlation_id
-            return response
-        finally:
-            correlation_id_ctx.reset(token)
+    @app.get("/metrics", include_in_schema=False)
+    async def prometheus_metrics(request: Request) -> Response:
+        request.app.state.db_manager.collect_pool_metrics()
+        payload, content_type = get_metrics().render_prometheus()
+        return Response(content=payload, media_type=content_type)
 
 
 def _register_exception_handlers(app: FastAPI) -> None:
-    """Map domain exceptions to clean, structured HTTP error responses."""
+    """Map domain and unexpected exceptions to clean, structured JSON error responses."""
 
     @app.exception_handler(AuthenticationError)
     async def handle_auth_error(_request: Request, exc: AuthenticationError) -> JSONResponse:
@@ -219,6 +265,21 @@ def _register_exception_handlers(app: FastAPI) -> None:
         return JSONResponse(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             content={"error": exc.error_code, "detail": exc.message},
+        )
+
+    @app.exception_handler(Exception)
+    async def handle_unexpected_error(_request: Request, exc: Exception) -> JSONResponse:
+        logger.exception(
+            "Unhandled internal server error: %s",
+            type(exc).__name__,
+            extra={"error_class": type(exc).__name__, "status_code": 500},
+        )
+        return JSONResponse(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            content={
+                "error": "internal_server_error",
+                "detail": "An unexpected internal error occurred.",
+            },
         )
 
 

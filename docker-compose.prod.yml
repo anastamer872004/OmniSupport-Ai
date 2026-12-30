@@ -1,0 +1,81 @@
+# Production overlay: docker compose -f docker-compose.yml -f docker-compose.prod.yml --profile observability up -d
+# Preserves isolated omnisupport_* naming and non-conflicting host ports without touching existing host stacks.
+
+services:
+  omnisupport_postgres:
+    image: pgvector/pgvector:0.8.0-pg16
+    stop_grace_period: 30s
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 1G
+
+  omnisupport_redis:
+    image: redis:7.4.2-alpine
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
+    stop_grace_period: 15s
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 384M
+
+  omnisupport_backend:
+    stop_grace_period: 30s
+    environment:
+      APP_ENV: production
+      ENFORCE_AUTH: "true"
+      ALLOW_PRIVATE_WEBHOOK_URLS: ${ALLOW_PRIVATE_WEBHOOK_URLS:-false}
+      METRICS_ENABLED: "true"
+      DB_POOL_SIZE: ${DB_POOL_SIZE:-10}
+      DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-20}
+      REQUEST_TIMEOUT_SECONDS: ${REQUEST_TIMEOUT_SECONDS:-30}
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 1G
+
+  omnisupport_prometheus:
+    image: prom/prometheus:v3.1.0
+    container_name: omnisupport_prometheus
+    profiles: ["observability"]
+    restart: unless-stopped
+    volumes:
+      - ./infrastructure/observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./infrastructure/observability/prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - omnisupport_prometheus_data:/prometheus
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.retention.time=15d"
+    ports:
+      - "${PROMETHEUS_HOST_PORT:-9090}:9090"
+    depends_on:
+      omnisupport_backend:
+        condition: service_healthy
+    networks:
+      - omnisupport_net
+
+  omnisupport_grafana:
+    image: grafana/grafana:11.4.0
+    container_name: omnisupport_grafana
+    profiles: ["observability"]
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?Set GRAFANA_ADMIN_PASSWORD in .env}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - ./infrastructure/observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - omnisupport_grafana_data:/var/lib/grafana
+    ports:
+      - "${GRAFANA_HOST_PORT:-3001}:3000"
+    depends_on:
+      - omnisupport_prometheus
+    networks:
+      - omnisupport_net
+
+volumes:
+  omnisupport_prometheus_data:
+  omnisupport_grafana_data:

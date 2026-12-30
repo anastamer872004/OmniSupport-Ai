@@ -1,4 +1,4 @@
-"""Observable multi-stage AI Clinic & Support pipeline with 16 tools and Hybrid RAG."""
+"""Observable multi-stage AI Clinic & Support pipeline with tracing, metrics, and guardrails."""
 
 import logging
 import time
@@ -7,15 +7,22 @@ from typing import Any
 from uuid import UUID
 
 from app.ai.classifier import DialectAndIntentClassifier
-from app.ai.guardrails import InputGuardrail
+from app.ai.guardrails import (
+    DocumentSafetySanitizer,
+    InputGuardrail,
+    OutputSafetyVerifier,
+)
 from app.ai.memory import ConversationMemoryManager
 from app.ai.protocols import LLMMessage, LLMProvider, LLMRequest, LLMResponse
+from app.ai.responses import LocalizedSafetyMessages
 from app.ai.text_normalizer import ArabicTextNormalizer
 from app.ai.tools import SupportToolRegistry
 from app.core.config import Settings
-from app.core.constants import DialectCode, IntentType, UrgencyLevel
+from app.core.constants import IntentType, UrgencyLevel
 from app.core.exceptions import LLMProviderError
 from app.models.conversation import Message
+from app.observability.metrics import get_metrics
+from app.observability.tracing import safe_span_attributes, traced_span
 from app.rag.protocols import RetrievalMode, RetrievedChunk
 from app.rag.query_rewriter import ContextualQueryRewriter
 from app.rag.retriever import HybridRAGRetriever
@@ -29,6 +36,8 @@ from app.schemas.ai import (
 )
 
 logger = logging.getLogger(__name__)
+
+PROMPT_VERSION = "v2.0"
 
 DEFAULT_SYSTEM_PROMPT = (
     "You are Noor, the AI Clinic Coordinator & Business Assistant for NileSmile Dental Clinic. "
@@ -54,7 +63,7 @@ class PipelineExecutionResult:
 
 
 class SupportAIPipeline:
-    """Orchestrates guardrails, classification, memory, 16 tools, Hybrid RAG, LLM, and handoff."""
+    """Orchestrates guardrails, classification, memory, tools, Hybrid RAG, LLM, and handoff."""
 
     def __init__(
         self,
@@ -76,6 +85,11 @@ class SupportAIPipeline:
         self._query_rewriter = query_rewriter or ContextualQueryRewriter()
         self._rag_retriever = rag_retriever
 
+    @property
+    def rag_retriever(self) -> HybridRAGRetriever | None:
+        """Expose configured HybridRAGRetriever for tool registry injection."""
+        return self._rag_retriever
+
     async def process(
         self,
         tenant_id: UUID,
@@ -86,100 +100,134 @@ class SupportAIPipeline:
         knowledge_repo: KnowledgeRepository | None = None,
         ai_config: dict[str, Any] | None = None,
     ) -> PipelineExecutionResult:
-        """Execute all pipeline stages and return response with full X-Ray trace."""
+        """Execute all pipeline stages with OpenTelemetry spans and Prometheus stage metrics."""
         pipeline_start = time.perf_counter()
         timings: list[StageTiming] = []
+        metrics = get_metrics()
 
-        normalized = ArabicTextNormalizer.normalize(user_text)
-        t0 = time.perf_counter()
-        guardrail_result = self._guardrail.inspect(user_text, normalized)
-        timings.append(StageTiming(stage="guardrail", latency_ms=self._elapsed_ms(t0)))
+        with traced_span("ai_pipeline.process", tracer_name="omniclinic.ai") as root_span:
+            normalized = ArabicTextNormalizer.normalize(user_text)
+            t0 = time.perf_counter()
+            guardrail_result = self._guardrail.inspect(user_text, normalized)
+            self._record_stage(timings, "guardrail", t0)
 
-        t1 = time.perf_counter()
-        classification = self._classifier.classify(guardrail_result.sanitized_text)
-        timings.append(StageTiming(stage="classification", latency_ms=self._elapsed_ms(t1)))
+            t1 = time.perf_counter()
+            classification = self._classifier.classify(guardrail_result.sanitized_text)
+            self._record_stage(timings, "classification", t1)
+            root_span.set_attribute("ai.dialect", classification.dialect.value)
+            root_span.set_attribute("ai.intent", classification.intent.value)
+            root_span.set_attribute("ai.urgency", classification.urgency.value)
 
-        if not guardrail_result.allowed:
-            return self._build_guardrail_block(classification, timings, pipeline_start)
+            if not guardrail_result.allowed:
+                return self._build_guardrail_block(classification, timings, pipeline_start)
 
-        t2 = time.perf_counter()
-        history = self._memory_manager.build_history(history_messages)
-        rewritten_query = self._query_rewriter.rewrite(guardrail_result.sanitized_text, history)
-        timings.append(StageTiming(stage="memory_and_rewrite", latency_ms=self._elapsed_ms(t2)))
+            t2 = time.perf_counter()
+            history = self._memory_manager.build_history(history_messages)
+            rewritten_query = self._query_rewriter.rewrite(guardrail_result.sanitized_text, history)
+            self._record_stage(timings, "memory_and_rewrite", t2)
 
-        t3 = time.perf_counter()
-        tool_calls = await self._execute_tools(
-            classification=classification,
-            tenant_id=tenant_id,
-            customer_external_id=customer_external_id,
-            tool_registry=tool_registry,
-        )
-        timings.append(StageTiming(stage="tool_execution", latency_ms=self._elapsed_ms(t3)))
+            t3 = time.perf_counter()
+            with traced_span("ai_pipeline.tool_execution", tracer_name="omniclinic.ai"):
+                tool_calls = await self._execute_tools(
+                    classification=classification,
+                    tenant_id=tenant_id,
+                    customer_external_id=customer_external_id,
+                    tool_registry=tool_registry,
+                )
+            self._record_stage(timings, "tool_execution", t3)
 
-        t4 = time.perf_counter()
-        retrieved_chunks = await self._retrieve_knowledge(
-            knowledge_repo=knowledge_repo,
-            tenant_id=tenant_id,
-            query=rewritten_query,
-            classification=classification,
-        )
-        timings.append(StageTiming(stage="hybrid_rag", latency_ms=self._elapsed_ms(t4)))
-
-        if classification.requires_human:
-            return self._build_human_handoff(
-                classification,
-                rewritten_query,
-                tool_calls,
-                retrieved_chunks,
-                timings,
-                pipeline_start,
+            t4 = time.perf_counter()
+            retrieved_chunks = await self._retrieve_knowledge(
+                knowledge_repo=knowledge_repo,
+                tenant_id=tenant_id,
+                query=rewritten_query,
+                classification=classification,
             )
-
-        t5 = time.perf_counter()
-        llm_response = await self._call_llm_with_fallback(
-            sanitized_text=guardrail_result.sanitized_text,
-            history=history,
-            classification=classification,
-            tool_calls=tool_calls,
-            retrieved_chunks=retrieved_chunks,
-            ai_config=ai_config,
-        )
-        timings.append(StageTiming(stage="llm_generation", latency_ms=self._elapsed_ms(t5)))
-
-        threshold = float(
-            (ai_config or {}).get(
-                "escalation_confidence_threshold",
-                self._settings.escalation_confidence_threshold,
+            sanitized_chunks, redacted_docs = DocumentSafetySanitizer.sanitize_chunks(
+                retrieved_chunks
             )
-        )
-        escalated, escalation_reason = self._evaluate_escalation(
-            classification, llm_response, threshold
-        )
-        trace = AITraceDTO(
-            provider=llm_response.provider,
-            model=llm_response.model,
-            dialect=classification.dialect,
-            intent=classification.intent,
-            urgency=classification.urgency,
-            confidence=llm_response.confidence,
-            guardrail_flagged=False,
-            escalated=escalated,
-            prompt_tokens=llm_response.prompt_tokens,
-            completion_tokens=llm_response.completion_tokens,
-            estimated_cost_usd=llm_response.estimated_cost_usd,
-            total_latency_ms=self._elapsed_ms(pipeline_start),
-            rewritten_query=rewritten_query,
-            stage_timings=timings,
-            tool_calls=tool_calls,
-            citations=self._to_citations(retrieved_chunks),
-        )
-        return PipelineExecutionResult(
-            reply_text=llm_response.content,
-            classification=classification,
-            escalated=escalated,
-            escalation_reason=escalation_reason,
-            trace=trace,
-        )
+            if redacted_docs > 0:
+                logger.warning(
+                    "Sanitized %d retrieved RAG chunk(s) containing untrusted directives.",
+                    redacted_docs,
+                )
+            self._record_stage(timings, "hybrid_rag", t4)
+
+            if classification.requires_human:
+                return self._build_human_handoff(
+                    classification,
+                    rewritten_query,
+                    tool_calls,
+                    sanitized_chunks,
+                    timings,
+                    pipeline_start,
+                )
+
+            t5 = time.perf_counter()
+            llm_response = await self._call_llm_with_fallback(
+                sanitized_text=guardrail_result.sanitized_text,
+                history=history,
+                classification=classification,
+                tool_calls=tool_calls,
+                retrieved_chunks=sanitized_chunks,
+                ai_config=ai_config,
+            )
+            self._record_stage(timings, "llm_generation", t5)
+
+            retrieved_slugs = {chunk.document_slug for chunk in sanitized_chunks}
+            verification = OutputSafetyVerifier.verify(llm_response.content, retrieved_slugs)
+            reply_text = verification.reply_text
+
+            threshold = float(
+                (ai_config or {}).get(
+                    "escalation_confidence_threshold",
+                    self._settings.escalation_confidence_threshold,
+                )
+            )
+            escalated, escalation_reason = self._evaluate_escalation(
+                classification, llm_response, threshold
+            )
+            if verification.unsafe_medical_claim:
+                reply_text = LocalizedSafetyMessages.clinical_handoff(classification.dialect)
+                escalated = True
+                escalation_reason = "unsafe_medical_output_intercepted"
+
+            if llm_response.provider == "mock":
+                metrics.record_ai_provider_call(
+                    provider=llm_response.provider,
+                    model=llm_response.model,
+                    outcome="success",
+                    duration_seconds=max(0.0, timings[-1].latency_ms / 1000.0),
+                    prompt_tokens=llm_response.prompt_tokens,
+                    completion_tokens=llm_response.completion_tokens,
+                    cost_usd=llm_response.estimated_cost_usd,
+                )
+
+            trace = AITraceDTO(
+                provider=llm_response.provider,
+                model=llm_response.model,
+                dialect=classification.dialect,
+                intent=classification.intent,
+                urgency=classification.urgency,
+                confidence=llm_response.confidence,
+                guardrail_flagged=False,
+                escalated=escalated,
+                prompt_tokens=llm_response.prompt_tokens,
+                completion_tokens=llm_response.completion_tokens,
+                estimated_cost_usd=llm_response.estimated_cost_usd,
+                total_latency_ms=self._elapsed_ms(pipeline_start),
+                rewritten_query=rewritten_query,
+                stage_timings=timings,
+                tool_calls=tool_calls,
+                citations=self._to_citations(sanitized_chunks),
+            )
+            return PipelineExecutionResult(
+                reply_text=reply_text,
+                classification=classification,
+                escalated=escalated,
+                escalation_reason=escalation_reason,
+                trace=trace,
+            )
 
     async def _retrieve_knowledge(
         self,
@@ -213,7 +261,6 @@ class SupportAIPipeline:
         records: list[ToolCallRecord] = []
         intent = classification.intent
 
-        # Legacy e-commerce order lookup when order number is extracted
         if classification.extracted_order_number:
             args = {"order_number": classification.extracted_order_number}
             if intent in {IntentType.ORDER_STATUS, IntentType.RETURN_REFUND}:
@@ -230,7 +277,6 @@ class SupportAIPipeline:
                 )
             return records
 
-        # Clinic & Business Automation Tool Routing
         if intent == IntentType.CLINIC_INFO:
             records.append(
                 await tool_registry.run("get_business_info", tenant_id, customer_external_id, {})
@@ -294,7 +340,7 @@ class SupportAIPipeline:
         retrieved_chunks: list[RetrievedChunk],
         ai_config: dict[str, Any] | None = None,
     ) -> LLMResponse:
-        """Select model tier by urgency and apply tenant custom system instructions."""
+        """Select model tier by urgency and fall back gracefully on upstream outage."""
         system_prompt = str((ai_config or {}).get("system_instructions") or DEFAULT_SYSTEM_PROMPT)
         model_override = (
             self._settings.gemini_reasoning_model
@@ -315,11 +361,21 @@ class SupportAIPipeline:
             model_override=model_override,
             max_tokens=self._settings.llm_max_tokens,
         )
-        try:
-            return await self._primary_provider.generate(request)
-        except LLMProviderError as exc:
-            logger.warning("Primary LLM failed (%s); falling back to mock provider.", exc.message)
-            return await self._fallback_provider.generate(request)
+        with traced_span(
+            "ai_pipeline.llm_generation",
+            tracer_name="omniclinic.ai",
+            attributes=safe_span_attributes(
+                primary_provider=self._primary_provider.provider_name,
+                model_override=model_override,
+            ),
+        ):
+            try:
+                return await self._primary_provider.generate(request)
+            except LLMProviderError as exc:
+                logger.warning(
+                    "Primary LLM failed (%s); falling back to mock provider.", exc.message
+                )
+                return await self._fallback_provider.generate(request)
 
     @staticmethod
     def _evaluate_escalation(
@@ -341,7 +397,7 @@ class SupportAIPipeline:
         started: float,
     ) -> PipelineExecutionResult:
         """Return safe refusal response without invoking the LLM on injection attempts."""
-        reply = self._localize_refusal(classification.dialect)
+        reply = LocalizedSafetyMessages.refusal(classification.dialect)
         trace = AITraceDTO(
             provider="guardrail",
             model="policy-engine",
@@ -377,9 +433,9 @@ class SupportAIPipeline:
         """Acknowledge immediate human or clinical doctor escalation in patient's dialect."""
         is_clinical = classification.intent == IntentType.MEDICAL_CLINICAL
         reply = (
-            self._localize_clinical_handoff(classification.dialect)
+            LocalizedSafetyMessages.clinical_handoff(classification.dialect)
             if is_clinical
-            else self._localize_handoff(classification.dialect)
+            else LocalizedSafetyMessages.human_handoff(classification.dialect)
         )
         reason = (
             "clinical_medical_safety_escalation"
@@ -433,56 +489,10 @@ class SupportAIPipeline:
             for chunk in chunks
         ]
 
-    @staticmethod
-    def _localize_refusal(dialect: DialectCode) -> str:
-        if dialect == DialectCode.EGYPTIAN_ARABIC:
-            return (
-                "آسف، مقدرش أنفذ الطلب ده. "
-                "أقدر أساعدك في المواعيد، الخدمات، والاستفسارات المعتمدة فقط."
-            )
-        if dialect == DialectCode.MSA_ARABIC:
-            return (
-                "عذراً، لا يمكنني تنفيذ هذا الطلب. "
-                "يمكنني مساعدتك فقط في المواعيد والخدمات والاستفسارات."
-            )
-        return (
-            "I cannot process that request. "
-            "I can only assist with verified appointments, services, and support inquiries."
-        )
-
-    @staticmethod
-    def _localize_clinical_handoff(dialect: DialectCode) -> str:
-        if dialect == DialectCode.EGYPTIAN_ARABIC:
-            return (
-                "سلامتك! حرصاً على سلامتك الطبية، مقدرش أقدم تشخيص أو أوصف أدوية. "
-                "حولت رسالتك فوراً للطبيب المختص وفريق الاستقبال للتواصل معاك وترتيب كشف طارئ."
-            )
-        if dialect == DialectCode.MSA_ARABIC:
-            return (
-                "حرصاً على سلامتك الطبية، لا أقدم تشخيصاً طبياً أو وصفات دوائية. "
-                "تم تحويل حالتك فوراً إلى الطبيب المختص للتواصل معك."
-            )
-        return (
-            "For your safety, I cannot provide medical diagnoses or prescribe medication. "
-            "I have escalated your message immediately to our qualified dentist and clinic team."
-        )
-
-    @staticmethod
-    def _localize_handoff(dialect: DialectCode) -> str:
-        if dialect == DialectCode.EGYPTIAN_ARABIC:
-            return (
-                "حاضر، حولت محادثتك فوراً لموظف من فريق الاستقبال "
-                "ومعاه كل التفاصيل عشان يتابع معاك حالاً."
-            )
-        if dialect == DialectCode.MSA_ARABIC:
-            return (
-                "تم تحويل محادثتك فوراً إلى أحد ممثلي الفريق "
-                "مع كامل التفاصيل لمتابعة طلبك."
-            )
-        return (
-            "I have escalated your conversation to a human team specialist "
-            "with full context. Someone will assist you shortly."
-        )
+    def _record_stage(self, timings: list[StageTiming], stage: str, started: float) -> None:
+        elapsed = self._elapsed_ms(started)
+        timings.append(StageTiming(stage=stage, latency_ms=elapsed))
+        get_metrics().record_ai_stage(stage, elapsed)
 
     @staticmethod
     def _elapsed_ms(started: float) -> float:

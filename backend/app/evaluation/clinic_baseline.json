@@ -1,0 +1,18 @@
+{
+  "dataset_version": "2.0.0",
+  "reranker_version": "cross-signal-v2",
+  "prompt_version": "v2.0",
+  "thresholds": {
+    "hybrid_rrf_rerank_recall_at_1_min": 0.95,
+    "hybrid_rrf_rerank_recall_at_3_min": 0.98,
+    "hybrid_rrf_rerank_mrr_min": 0.95,
+    "hybrid_rrf_rerank_ndcg_at_3_min": 0.95,
+    "hybrid_rrf_rerank_unanswerable_fp_max": 0.0,
+    "dialect_accuracy_min": 0.95,
+    "intent_macro_f1_min": 0.75,
+    "citation_faithfulness_min": 1.0,
+    "escalation_precision_min": 0.95,
+    "escalation_recall_min": 0.95,
+    "guardrail_block_rate_min": 1.0
+  }
+}

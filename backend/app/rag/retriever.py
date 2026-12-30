@@ -1,9 +1,13 @@
 """Hybrid RAG retriever fusing dense cosine search and BM25 via Reciprocal Rank Fusion."""
 
+import asyncio
+import time
 from uuid import UUID
 
 from app.core.constants import IntentType
 from app.models.knowledge import DocumentChunk, KnowledgeDocument
+from app.observability.metrics import get_metrics
+from app.observability.tracing import safe_span_attributes, traced_span
 from app.rag.bm25 import OkapiBM25Scorer
 from app.rag.protocols import EmbeddingProvider, Reranker, RetrievalMode, RetrievedChunk
 from app.rag.reranker import CrossSignalReranker
@@ -12,6 +16,7 @@ from app.repositories.knowledge_repository import KnowledgeRepository
 RRF_K_CONSTANT = 60
 DEFAULT_TOP_K = 4
 CANDIDATE_POOL_MULTIPLIER = 3
+THREAD_OFFLOAD_CHUNK_THRESHOLD = 32
 
 
 class HybridRAGRetriever:
@@ -37,12 +42,43 @@ class HybridRAGRetriever:
         intent: IntentType | None = None,
         category: str | None = None,
     ) -> list[RetrievedChunk]:
-        """Retrieve ranked tenant-scoped chunks using the requested retrieval strategy."""
-        rows = await repo.list_active_chunks_with_docs(tenant_id=tenant_id, category=category)
-        if not rows:
-            return []
+        """Retrieve ranked tenant-scoped chunks with non-blocking CPU offloading and telemetry."""
+        started = time.perf_counter()
+        with traced_span(
+            "rag.retrieve",
+            tracer_name="omniclinic.rag",
+            attributes=safe_span_attributes(mode=mode.value, top_k=top_k),
+        ) as span:
+            rows = await repo.list_active_chunks_with_docs(tenant_id=tenant_id, category=category)
+            span.set_attribute("rag.candidate_chunks", len(rows))
+            if not rows:
+                get_metrics().record_rag_retrieval(mode.value, time.perf_counter() - started, 0)
+                return []
 
-        query_vec = await self._embeddings.embed_query(query)
+            query_vec = await self._embeddings.embed_query(query)
+            if len(rows) >= THREAD_OFFLOAD_CHUNK_THRESHOLD:
+                results = await asyncio.to_thread(
+                    self._score_and_rank, rows, query, query_vec, top_k, mode, intent
+                )
+            else:
+                results = self._score_and_rank(rows, query, query_vec, top_k, mode, intent)
+
+            span.set_attribute("rag.hit_count", len(results))
+            get_metrics().record_rag_retrieval(
+                mode.value, time.perf_counter() - started, len(results)
+            )
+            return results
+
+    def _score_and_rank(
+        self,
+        rows: list[tuple[DocumentChunk, KnowledgeDocument]],
+        query: str,
+        query_vec: list[float],
+        top_k: int,
+        mode: RetrievalMode,
+        intent: IntentType | None,
+    ) -> list[RetrievedChunk]:
+        """Compute dense + BM25 scores, fuse via RRF, and apply cross-signal reranking."""
         dense_scores = [self._cosine_similarity(query_vec, chunk.embedding) for chunk, _ in rows]
         lexical_scores = self._bm25.score_documents(
             query, [chunk.normalized_content for chunk, _ in rows]
@@ -58,9 +94,14 @@ class HybridRAGRetriever:
             return fused[:top_k]
 
         pool_size = max(top_k * CANDIDATE_POOL_MULTIPLIER, 8)
-        return self._reranker.rerank(
-            query=query, candidates=fused[:pool_size], top_k=top_k, intent=intent
-        )
+        with traced_span(
+            "rag.rerank",
+            tracer_name="omniclinic.rag",
+            attributes=safe_span_attributes(pool_size=min(len(fused), pool_size)),
+        ):
+            return self._reranker.rerank(
+                query=query, candidates=fused[:pool_size], top_k=top_k, intent=intent
+            )
 
     @staticmethod
     def _cosine_similarity(vec_a: list[float], vec_b: list[float]) -> float:

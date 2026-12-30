@@ -27,6 +27,8 @@ class MockLLMProvider:
     async def generate(self, request: LLMRequest) -> LLMResponse:
         """Synthesize a deterministic reply grounded in tool outputs, RAG, and intent."""
         reply, confidence = self._render_reply(request)
+        if request.retrieved_chunks and "[source:" not in reply:
+            reply = f"{reply} [source:{request.retrieved_chunks[0].document_slug}]"
         prompt_tokens = max(12, len(request.user_message.split()) * 2 + len(request.history) * 10)
         completion_tokens = max(10, len(reply.split()) * 2)
         return LLMResponse(
@@ -84,13 +86,11 @@ class MockLLMProvider:
         svc = slots[0]["service_name"]
         if dialect == DialectCode.EGYPTIAN_ARABIC:
             return (
-                f"متاح مواعيد يوم {day} لخدمة {svc}: {preview}. "
-                "تحب أثبتلك أي ميعاد منهم دلوقتي؟"
+                f"متاح مواعيد يوم {day} لخدمة {svc}: {preview}. تحب أثبتلك أي ميعاد منهم دلوقتي؟"
             ), 0.94
         if dialect == DialectCode.MSA_ARABIC:
             return (
-                f"المواعيد المتاحة ليوم {day} لخدمة {svc} هي: {preview}. "
-                "أي موعد تفضل لتأكيد الحجز؟"
+                f"المواعيد المتاحة ليوم {day} لخدمة {svc} هي: {preview}. أي موعد تفضل لتأكيد الحجز؟"
             ), 0.94
         return (
             f"Available slots on {day} for {svc}: {preview}. "
@@ -131,8 +131,7 @@ class MockLLMProvider:
         joined = " · ".join(lines)
         if dialect == DialectCode.EGYPTIAN_ARABIC:
             return (
-                f"دي خدماتنا وأسعارنا الشفافة في NileSmile: {joined}. "
-                "تحب تحجز معاد لأي خدمة فيهم؟"
+                f"دي خدماتنا وأسعارنا الشفافة في NileSmile: {joined}. تحب تحجز معاد لأي خدمة فيهم؟"
             ), 0.93
         return (
             f"Here are our clinic services and transparent pricing: {joined}. "
@@ -212,8 +211,7 @@ class MockLLMProvider:
             order_num = data.get("order_number", "")
             if dialect == DialectCode.EGYPTIAN_ARABIC:
                 return (
-                    f"ملقيتش اوردر برقم {order_num} عندنا. "
-                    "ممكن تتأكد من الرقم وتبعتهولي تاني؟"
+                    f"ملقيتش اوردر برقم {order_num} عندنا. ممكن تتأكد من الرقم وتبعتهولي تاني؟"
                 ), 0.84
             return (
                 f"I could not find order {order_num}. Could you double-check the order number?",
@@ -285,8 +283,7 @@ class MockLLMProvider:
             ), 0.90
         if dialect == DialectCode.EGYPTIAN_ARABIC:
             return (
-                "فهمت سؤالك، ممكن توضحلي الخدمة أو الموعد اللي بتدور عليه "
-                "عشان أساعدك بأدق معلومة؟"
+                "فهمت سؤالك، ممكن توضحلي الخدمة أو الموعد اللي بتدور عليه عشان أساعدك بأدق معلومة؟"
             ), 0.48
         return (
             "Thank you for reaching out. Could you share which service or appointment "

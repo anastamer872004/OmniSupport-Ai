@@ -3,6 +3,7 @@
 from datetime import UTC, datetime
 from uuid import UUID
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.clinic_tools import ClinicToolRegistryFactory
@@ -15,9 +16,12 @@ from app.core.constants import (
     MessageRole,
     UrgencyLevel,
 )
-from app.core.exceptions import ResourceNotFoundError
+from app.core.exceptions import ConflictError, ResourceNotFoundError
+from app.core.redis_client import RedisManager
 from app.models.conversation import Conversation
 from app.models.telemetry import AITrace
+from app.observability.metrics import get_metrics
+from app.observability.tracing import safe_span_attributes, traced_span
 from app.repositories.business_repository import BusinessRepository
 from app.repositories.conversation_repository import ConversationRepository
 from app.repositories.customer_repository import CustomerRepository
@@ -30,17 +34,19 @@ from app.services.escalation_notifier import EscalationWebhookNotifier
 
 
 class UnifiedMessageEngine:
-    """Processes normalized messages across all channels with strict idempotency."""
+    """Processes normalized messages across all channels with strict distributed idempotency."""
 
     def __init__(
         self,
         session: AsyncSession,
         pipeline: SupportAIPipeline,
         escalation_notifier: EscalationWebhookNotifier | None = None,
+        redis_manager: RedisManager | None = None,
     ) -> None:
         self._session = session
         self._pipeline = pipeline
         self._escalation_notifier = escalation_notifier
+        self._redis = redis_manager
         self._tenants = TenantRepository(session)
         self._customers = CustomerRepository(session)
         self._conversations = ConversationRepository(session)
@@ -50,30 +56,70 @@ class UnifiedMessageEngine:
 
     async def process_inbound(self, payload: NormalizedInboundMessage) -> ChatTurnResponse:
         """Persist inbound message, invoke AI pipeline, and store reply & trace."""
-        tenant = await self._tenants.get_by_slug(payload.tenant_slug)
-        if tenant is None:
-            raise ResourceNotFoundError(f"Tenant '{payload.tenant_slug}' was not found.")
+        with traced_span(
+            "message_engine.process_inbound",
+            tracer_name="omniclinic.engine",
+            attributes=safe_span_attributes(
+                tenant_slug=payload.tenant_slug,
+                channel=payload.channel.value,
+                has_external_id=bool(payload.external_message_id),
+            ),
+        ):
+            tenant = await self._tenants.get_by_slug(payload.tenant_slug)
+            if tenant is None:
+                raise ResourceNotFoundError(f"Tenant '{payload.tenant_slug}' was not found.")
 
-        duplicate_response = await self._check_idempotency(tenant.id, payload)
-        if duplicate_response is not None:
-            return duplicate_response
+            duplicate_response = await self._check_idempotency(tenant.id, payload)
+            if duplicate_response is not None:
+                return duplicate_response
 
+            lock_key: str | None = None
+            lock_token: str | None = None
+            if payload.external_message_id and self._redis is not None and self._redis.is_healthy:
+                lock_key = (
+                    f"omniclinic:idem:{tenant.id}:{payload.channel.value}:"
+                    f"{payload.external_message_id}"
+                )
+                lock_token = await self._redis.acquire_lock(lock_key, ttl_ms=30_000)
+                if lock_token is None:
+                    duplicate_after_lock = await self._check_idempotency(tenant.id, payload)
+                    if duplicate_after_lock is not None:
+                        return duplicate_after_lock
+                    raise ConflictError(
+                        "Message is already being processed; retry idempotently shortly."
+                    )
+
+            try:
+                return await self._process_unlocked(tenant.id, payload)
+            except IntegrityError:
+                await self._session.rollback()
+                recovered = await self._check_idempotency(tenant.id, payload)
+                if recovered is not None:
+                    return recovered
+                raise
+            finally:
+                if lock_key and lock_token and self._redis is not None:
+                    await self._redis.release_lock(lock_key, lock_token)
+
+    async def _process_unlocked(
+        self, tenant_id: UUID, payload: NormalizedInboundMessage
+    ) -> ChatTurnResponse:
         customer = await self._customers.get_or_create(
-            tenant_id=tenant.id,
+            tenant_id=tenant_id,
             channel=payload.channel,
             external_user_id=payload.external_user_id,
             display_name=payload.customer_name,
         )
         conversation = await self._resolve_conversation(
-            tenant_id=tenant.id,
+            tenant_id=tenant_id,
             customer_id=customer.id,
             channel=payload.channel,
             conversation_id=payload.conversation_id,
         )
-        prior_messages = await self._messages.list_recent(tenant.id, conversation.id)
+        prior_messages = await self._messages.list_recent(tenant_id, conversation.id)
 
         inbound_msg = await self._messages.create_message(
-            tenant_id=tenant.id,
+            tenant_id=tenant_id,
             conversation_id=conversation.id,
             role=MessageRole.CUSTOMER,
             channel=payload.channel,
@@ -82,17 +128,17 @@ class UnifiedMessageEngine:
             metadata=payload.metadata,
         )
 
-        profile = await self._business.get_profile(tenant.id)
+        profile = await self._business.get_profile(tenant_id)
         ai_config = profile.ai_config_json if profile else {}
         enabled_tools_raw = ai_config.get("enabled_tools")
         enabled_tools = set(enabled_tools_raw) if isinstance(enabled_tools_raw, list) else None
         tool_registry = ClinicToolRegistryFactory.build(
             session=self._session,
-            rag_retriever=self._pipeline._rag_retriever,
+            rag_retriever=self._pipeline.rag_retriever,
             enabled_tools=enabled_tools,
         )
         ai_result = await self._pipeline.process(
-            tenant_id=tenant.id,
+            tenant_id=tenant_id,
             customer_external_id=payload.external_user_id,
             user_text=payload.text,
             history_messages=prior_messages,
@@ -102,7 +148,7 @@ class UnifiedMessageEngine:
         )
 
         reply_msg = await self._messages.create_message(
-            tenant_id=tenant.id,
+            tenant_id=tenant_id,
             conversation_id=conversation.id,
             role=MessageRole.ASSISTANT,
             channel=payload.channel,
@@ -110,7 +156,7 @@ class UnifiedMessageEngine:
             metadata={"intent": ai_result.classification.intent.value},
         )
         saved_trace = await self._messages.save_trace(
-            tenant_id=tenant.id,
+            tenant_id=tenant_id,
             conversation_id=conversation.id,
             message_id=reply_msg.id,
             trace=ai_result.trace,
@@ -123,21 +169,23 @@ class UnifiedMessageEngine:
 
         escalation_id: UUID | None = None
         if ai_result.escalated:
+            reason = ai_result.escalation_reason or "ai_escalation"
             conversation.status = ConversationStatus.ESCALATED.value
             escalation = await self._conversations.create_escalation(
-                tenant_id=tenant.id,
+                tenant_id=tenant_id,
                 conversation_id=conversation.id,
-                reason=ai_result.escalation_reason or "ai_escalation",
+                reason=reason,
                 confidence_score=ai_result.trace.confidence,
                 summary=self._build_escalation_summary(
                     payload.text, ai_result.classification.intent
                 ),
             )
             escalation_id = escalation.id
+            get_metrics().record_escalation(reason, ai_result.classification.intent.value)
 
         await self._session.commit()
         if escalation_id is not None and self._escalation_notifier is not None:
-            await self._escalation_notifier.notify(
+            self._dispatch_escalation_notification(
                 tenant_slug=payload.tenant_slug,
                 channel=payload.channel.value,
                 conversation_id=conversation.id,
@@ -158,6 +206,34 @@ class UnifiedMessageEngine:
             reply_message=MessageDTO.model_validate(reply_msg),
             trace=self.trace_to_dto(saved_trace),
             escalation_id=escalation_id,
+        )
+
+    def _dispatch_escalation_notification(
+        self,
+        *,
+        tenant_slug: str,
+        channel: str,
+        conversation_id: UUID,
+        escalation_id: UUID,
+        dialect: str,
+        intent: str,
+        confidence: float,
+        reason: str,
+        summary: str,
+    ) -> None:
+        """Schedule escalation webhook asynchronously without delaying chat responses."""
+        if self._escalation_notifier is None or not self._escalation_notifier.is_enabled:
+            return
+        self._escalation_notifier.dispatch_background(
+            tenant_slug=tenant_slug,
+            channel=channel,
+            conversation_id=conversation_id,
+            escalation_id=escalation_id,
+            dialect=dialect,
+            intent=intent,
+            confidence=confidence,
+            reason=reason,
+            summary=summary,
         )
 
     async def _check_idempotency(

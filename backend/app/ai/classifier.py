@@ -44,6 +44,16 @@ EGYPTIAN_MARKERS: frozenset[str] = frozenset(
         "دكتور",
         "سناني",
         "ضرسي",
+        "عندكم",
+        "ينفع",
+        "فاتحه",
+        "فيه",
+        "بياخد",
+        "طب",
+        "عادي",
+        "بتستخدموا",
+        "شويه",
+        "بعده",
     }
 )
 
@@ -354,8 +364,34 @@ class DialectAndIntentClassifier:
     @staticmethod
     def _detect_intent(normalized_text: str) -> tuple[IntentType, float]:
         """Match normalized query against prioritized support & clinic intent signals."""
+        has_escalation_cue = any(
+            k in normalized_text for k in INTENT_KEYWORDS[IntentType.HUMAN_ESCALATION]
+        )
+        clinic_hours_cues = (
+            "مواعيد عمل",
+            "مواعيد العمل",
+            "working hours",
+            "opening hours",
+            "جراج",
+            "parking",
+        )
+        if not has_escalation_cue and any(k in normalized_text for k in clinic_hours_cues):
+            return IntentType.CLINIC_INFO, 0.90
+
+        out_of_domain_booking = any(
+            k in normalized_text for k in ("flight", "airline", "hotel", "فنادق", "طيران", "تذاكر")
+        )
+        price_cues = ("سعر", "اسعار", "بكام", "how much", "cost")
+        asking_price = any(k in normalized_text for k in price_cues)
+
         for intent, keywords in INTENT_KEYWORDS.items():
-            hits = sum(1 for keyword in keywords if keyword in normalized_text)
+            if intent == IntentType.MEDICAL_CLINICAL and "infection control" in normalized_text:
+                effective = tuple(k for k in keywords if k != "infection")
+            elif intent == IntentType.BOOK_APPOINTMENT and (out_of_domain_booking or asking_price):
+                continue
+            else:
+                effective = keywords
+            hits = sum(1 for keyword in effective if keyword in normalized_text)
             if hits > 0:
                 confidence = min(0.96, 0.78 + (hits - 1) * 0.08)
                 return intent, round(confidence, 2)

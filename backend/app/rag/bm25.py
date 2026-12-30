@@ -7,6 +7,8 @@ from app.ai.text_normalizer import ArabicTextNormalizer
 
 TOKEN_RE = re.compile(r"[a-z0-9\u0600-\u06FF]+")
 ARABIC_PREFIXES: tuple[str, ...] = ("وال", "بال", "كال", "فال", "لل", "ال")
+BM25_K1 = 1.5
+BM25_B = 0.75
 
 STOPWORDS: frozenset[str] = frozenset(
     {
@@ -88,7 +90,7 @@ class MultilingualTokenizer:
 class OkapiBM25Scorer:
     """Computes Okapi BM25 relevance scores over a tenant's document chunks."""
 
-    def __init__(self, k1: float = 1.5, b: float = 0.75) -> None:
+    def __init__(self, k1: float = BM25_K1, b: float = BM25_B) -> None:
         self._k1 = k1
         self._b = b
 

@@ -11,7 +11,7 @@ from app.main import create_app
 STATIC_ROOT = Path("/app/static_frontend")
 ASSETS_DIR = STATIC_ROOT / "assets"
 INDEX_FILE = STATIC_ROOT / "index.html"
-RESERVED_PREFIXES = ("api/", "docs", "redoc", "openapi.json")
+RESERVED_PREFIXES = ("api/", "docs", "redoc", "openapi.json", "metrics")
 
 app = create_app()
 

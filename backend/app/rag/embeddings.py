@@ -9,163 +9,20 @@ from google import genai
 from google.genai import types
 
 from app.core.config import Settings
+from app.core.resilience import AsyncRetryPolicy
 from app.database.types import EMBEDDING_DIMENSIONS
 from app.rag.bm25 import MultilingualTokenizer
+from app.rag.concept_lexicon import CONCEPT_LEXICON
 from app.rag.protocols import EmbeddingProvider
 
 logger = logging.getLogger(__name__)
 
-# Cross-lingual concept bridges aligning Arabic, Egyptian Arabic, and English domains
-CONCEPT_LEXICON: dict[str, tuple[str, ...]] = {
-    "concept_shipping": (
-        "shipping",
-        "delivery",
-        "cairo",
-        "giza",
-        "alexandria",
-        "governorate",
-        "شحن",
-        "توصيل",
-        "مصاريف",
-        "قاهره",
-        "جيزه",
-        "اسكندريه",
-        "محافظات",
-        "مندوب",
-        "دليفري",
-    ),
-    "concept_express": (
-        "express",
-        "same-day",
-        "same",
-        "today",
-        "fast",
-        "urgent",
-        "سريع",
-        "نفس اليوم",
-        "النهارده",
-        "فوري",
-        "مستعجل",
-    ),
-    "concept_returns": (
-        "return",
-        "refund",
-        "exchange",
-        "14",
-        "policy",
-        "pickup",
-        "ارجاع",
-        "استرجاع",
-        "ارجع",
-        "استرداد",
-        "استبدال",
-        "فلوسي",
-        "مرتجع",
-    ),
-    "concept_payment": (
-        "payment",
-        "cod",
-        "cash",
-        "visa",
-        "mastercard",
-        "instapay",
-        "valu",
-        "installment",
-        "دفع",
-        "كاش",
-        "استلام",
-        "فيزا",
-        "انستاباي",
-        "تقسيط",
-        "فاليو",
-        "بطاقه",
-        "محفظه",
-    ),
-    "concept_warranty": (
-        "warranty",
-        "guarantee",
-        "repair",
-        "defect",
-        "electronics",
-        "ضمان",
-        "صيانه",
-        "عيب",
-        "تصليح",
-        "الكترونيات",
-        "سنه",
-    ),
-    "concept_cancel": (
-        "cancel",
-        "modify",
-        "edit",
-        "address",
-        "change",
-        "الغاء",
-        "الغي",
-        "تعديل",
-        "غير",
-        "عنوان",
-    ),
-    "concept_damaged": (
-        "damaged",
-        "broken",
-        "missing",
-        "wrong",
-        "defective",
-        "claim",
-        "مكسور",
-        "تالف",
-        "ناقص",
-        "غلط",
-        "بايظ",
-        "متضرر",
-    ),
-    "concept_loyalty": (
-        "points",
-        "loyalty",
-        "coupon",
-        "promo",
-        "discount",
-        "voucher",
-        "نقاط",
-        "كوبون",
-        "خصم",
-        "برومو",
-        "كود",
-        "ولاء",
-    ),
-    "concept_b2b": (
-        "invoice",
-        "vat",
-        "tax",
-        "corporate",
-        "business",
-        "company",
-        "receipt",
-        "فاتوره",
-        "ضريبيه",
-        "شركه",
-        "شركات",
-        "جمله",
-    ),
-    "concept_hours": (
-        "hours",
-        "branch",
-        "branches",
-        "hotline",
-        "support",
-        "contact",
-        "open",
-        "friday",
-        "مواعيد",
-        "فرع",
-        "فروع",
-        "عمل",
-        "تواصل",
-        "خط ساخن",
-        "الجمعه",
-    ),
-}
+__all__ = [
+    "CONCEPT_LEXICON",
+    "DeterministicMultilingualEmbeddingProvider",
+    "EmbeddingProviderFactory",
+    "GeminiEmbeddingProvider",
+]
 
 
 class DeterministicMultilingualEmbeddingProvider:
@@ -231,7 +88,7 @@ class DeterministicMultilingualEmbeddingProvider:
 
 
 class GeminiEmbeddingProvider:
-    """Calls Gemini embedding models via google-genai with Matryoshka dimensionality."""
+    """Calls Gemini embedding models via google-genai with bounded concurrency and retries."""
 
     def __init__(
         self,
@@ -239,11 +96,14 @@ class GeminiEmbeddingProvider:
         model: str,
         dimensions: int = EMBEDDING_DIMENSIONS,
         timeout_seconds: float = 20.0,
+        max_concurrent_calls: int = 16,
     ) -> None:
         self._client = genai.Client(api_key=api_key)
         self._model = model
         self._dimensions = dimensions
         self._timeout_seconds = timeout_seconds
+        self._semaphore = asyncio.Semaphore(max(1, max_concurrent_calls))
+        self._retry = AsyncRetryPolicy(max_retries=2, base_delay_seconds=0.25)
         self._fallback = DeterministicMultilingualEmbeddingProvider(dimensions)
 
     @property
@@ -268,27 +128,40 @@ class GeminiEmbeddingProvider:
         return vectors[0]
 
     async def _embed_batch(self, texts: list[str], task_type: str) -> list[list[float]]:
-        """Call google-genai embed_content and L2-normalize outputs."""
+        """Call google-genai embed_content with retry+jitter and L2-normalize outputs."""
         config = types.EmbedContentConfig(
             task_type=task_type,
             output_dimensionality=self._dimensions,
         )
+
+        async def _call() -> object:
+            async with self._semaphore:
+                return await asyncio.wait_for(
+                    asyncio.to_thread(
+                        self._client.models.embed_content,
+                        model=self._model,
+                        contents=texts,
+                        config=config,
+                    ),
+                    timeout=self._timeout_seconds,
+                )
+
         try:
-            response = await asyncio.wait_for(
-                asyncio.to_thread(
-                    self._client.models.embed_content,
-                    model=self._model,
-                    contents=texts,
-                    config=config,
+            response = await self._retry.execute(
+                _call,
+                is_retryable=lambda exc: (
+                    isinstance(exc, TimeoutError)
+                    or any(k in str(exc).lower() for k in ("429", "503", "500", "unavailable"))
                 ),
-                timeout=self._timeout_seconds,
             )
-            embeddings = response.embeddings or []
+            embeddings = getattr(response, "embeddings", None) or []
             if len(embeddings) != len(texts):
                 raise ValueError("Mismatched embedding batch length from Gemini")
             return [self._normalize(list(item.values or [])) for item in embeddings]
         except Exception as exc:
-            logger.warning("Gemini embedding failed (%s); falling back locally.", exc)
+            logger.warning(
+                "Gemini embedding failed (%s); falling back locally.", type(exc).__name__
+            )
             return await self._fallback.embed_texts(texts)
 
     @staticmethod
@@ -312,5 +185,6 @@ class EmbeddingProviderFactory:
                 api_key=settings.gemini_api_key.strip(),
                 model=settings.gemini_embedding_model,
                 timeout_seconds=settings.llm_timeout_seconds,
+                max_concurrent_calls=settings.max_concurrent_llm_calls,
             )
         return DeterministicMultilingualEmbeddingProvider()

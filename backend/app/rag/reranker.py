@@ -8,11 +8,21 @@ from app.rag.protocols import RetrievedChunk
 INTENT_CATEGORY_MAP: dict[IntentType, set[str]] = {
     IntentType.SHIPPING_INQUIRY: {"shipping", "delivery"},
     IntentType.RETURN_REFUND: {"returns", "warranty"},
-    IntentType.PAYMENT_ISSUE: {"payments", "invoices"},
+    IntentType.PAYMENT_ISSUE: {"payments", "invoices", "sales_value"},
     IntentType.ORDER_STATUS: {"shipping", "orders", "cancellation"},
     IntentType.COMPLAINT: {"damaged_items", "returns"},
+    IntentType.CLINIC_INFO: {"clinic_info", "safety"},
+    IntentType.SERVICE_INQUIRY: {"pricing", "treatments"},
+    IntentType.PRICE_OBJECTION: {"sales_value", "pricing"},
+    IntentType.STAFF_INQUIRY: {"staff"},
+    IntentType.BOOK_APPOINTMENT: {"booking_policy", "clinic_info"},
+    IntentType.CHECK_AVAILABILITY: {"booking_policy", "clinic_info"},
+    IntentType.RESCHEDULE_APPOINTMENT: {"booking_policy"},
+    IntentType.CANCEL_APPOINTMENT: {"booking_policy"},
+    IntentType.MEDICAL_CLINICAL: {"emergency", "safety"},
 }
 
+RERANKER_VERSION = "cross-signal-v2"
 MIN_RELEVANCE_THRESHOLD = 0.24
 
 
@@ -85,6 +95,8 @@ class CrossSignalReranker:
 
         # Gate semantic score when neither lexical tokens nor domain concepts match meaningfully
         evidence_signal = max(token_coverage, concept_overlap, dense_clamped)
+        if token_coverage == 0.0 and dense_clamped < 0.45:
+            return round(0.18 * dense_clamped, 4)
         if token_coverage < 0.16 and concept_overlap == 0.0 and dense_clamped < 0.38:
             return round(0.15 * dense_clamped, 4)
 

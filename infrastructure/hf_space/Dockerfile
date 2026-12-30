@@ -10,7 +10,7 @@ COPY frontend/tsconfig.json frontend/vite.config.ts frontend/index.html ./
 COPY frontend/src ./src
 RUN npm run build
 
-FROM python:3.12-slim
+FROM python:3.12.11-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -18,8 +18,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     APP_ENV=production \
     DEMO_TENANT_SLUG=nile-dental \
     DATABASE_URL=sqlite+aiosqlite:////tmp/omniclinic.db \
+    REDIS_URL= \
     LLM_PROVIDER=auto \
-    CORS_ORIGINS=* \
+    CORS_ORIGINS=https://anastamer-omniclinic-ai.static.hf.space,https://huggingface.co,https://omniclinic-app-production.up.railway.app,http://localhost:5173 \
     OUTBOUND_DELIVERY_ENABLED=false \
     TELEGRAM_POLLING_ENABLED=false
 

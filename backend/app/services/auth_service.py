@@ -1,5 +1,6 @@
 """Authentication, RBAC user management, and security audit service."""
 
+import asyncio
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
@@ -40,7 +41,10 @@ class AuthService:
         if user is None or not user.is_active:
             raise AuthenticationError("Invalid email or password.")
 
-        if not PasswordHasher.verify_password(payload.password, user.password_hash):
+        verified = await asyncio.to_thread(
+            PasswordHasher.verify_password, payload.password, user.password_hash
+        )
+        if not verified:
             raise AuthenticationError("Invalid email or password.")
 
         user.last_login_at = datetime.now(UTC)
@@ -84,7 +88,7 @@ class AuthService:
         if existing is not None:
             raise ConflictError(f"User with email '{payload.email}' already exists.")
 
-        password_hash = PasswordHasher.hash_password(payload.password)
+        password_hash = await asyncio.to_thread(PasswordHasher.hash_password, payload.password)
         user = await self._auth.create_user(
             tenant_id=tenant.id,
             email=payload.email,

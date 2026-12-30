@@ -1,0 +1,89 @@
+name: OmniClinic AI Release & Smoke Verification
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Semantic release tag (e.g., v1.1.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  verify-before-release:
+    name: Pre-Release Quality & Evaluation Gate
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv python install 3.12
+      - run: uv sync --locked
+      - run: uv run ruff check app tests migrations
+      - run: uv run ruff format --check app tests migrations
+      - run: uv run mypy app tests
+      - run: uv run pytest -v
+      - run: uv run bandit -r app -ll -q
+
+  build-smoke-and-publish:
+    name: Build Versioned Image, Smoke Test & Optional GHCR Publish
+    runs-on: ubuntu-latest
+    needs: [verify-before-release]
+    env:
+      IMAGE_NAME: ghcr.io/${{ github.repository_owner }}/omniclinic-backend
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve release tag
+        id: meta
+        run: |
+          TAG="${{ github.event.inputs.release_tag || github.ref_name }}"
+          SHORT_SHA="${GITHUB_SHA::7}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+
+      - name: Build versioned Docker image
+        run: |
+          docker build \
+            --file backend/Dockerfile \
+            --tag "${IMAGE_NAME}:${{ steps.meta.outputs.tag }}" \
+            --tag "${IMAGE_NAME}:sha-${{ steps.meta.outputs.sha }}" \
+            backend
+
+      - name: Run container readiness & metrics smoke test
+        run: |
+          docker run -d --name omniclinic-release-smoke \
+            -e APP_ENV=development \
+            -e LLM_PROVIDER=mock \
+            -e DATABASE_URL=sqlite+aiosqlite:////tmp/release_smoke.db \
+            -p 18001:8000 "${IMAGE_NAME}:${{ steps.meta.outputs.tag }}"
+          trap "docker rm -f omniclinic-release-smoke" EXIT
+          for i in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:18001/api/v1/health && curl -fsS http://127.0.0.1:18001/api/v1/ready; then
+              exit 0
+            fi
+            sleep 1
+          done
+          exit 1
+
+      - name: Log in to GHCR (only when explicitly enabled via repository variable)
+        if: vars.ENABLE_GHCR_PUBLISH == 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push immutable release & SHA images to GHCR
+        if: vars.ENABLE_GHCR_PUBLISH == 'true'
+        run: |
+          docker push "${IMAGE_NAME}:${{ steps.meta.outputs.tag }}"
+          docker push "${IMAGE_NAME}:sha-${{ steps.meta.outputs.sha }}"

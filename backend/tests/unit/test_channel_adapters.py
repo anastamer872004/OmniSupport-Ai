@@ -113,6 +113,8 @@ def test_telegram_and_generic_adapters_verify_tokens_and_parse_messages() -> Non
 
     from app.core.logging import LogRedactor
 
-    redacted = LogRedactor.redact("GET https://api.telegram.org/bot123456789:SECRET_TOKEN_XYZ/getMe")
+    redacted = LogRedactor.redact(
+        "GET https://api.telegram.org/bot123456789:SECRET_TOKEN_XYZ/getMe"
+    )
     assert "SECRET_TOKEN_XYZ" not in redacted
     assert "/bot[REDACTED_TOKEN]" in redacted

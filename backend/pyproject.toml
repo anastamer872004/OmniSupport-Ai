@@ -4,9 +4,9 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "omnisupport-backend"
-version = "0.1.0"
-description = "OmniSupport AI — Multilingual Omnichannel AI Customer Support Platform"
-requires-python = ">=3.12"
+version = "1.1.0"
+description = "OmniClinic AI / OmniSupport AI — Multilingual Omnichannel AI Clinic & Support Platform"
+requires-python = ">=3.12,<3.13"
 dependencies = [
     "fastapi>=0.115.0,<1.0.0",
     "uvicorn[standard]>=0.32.0,<1.0.0",
@@ -19,15 +19,38 @@ dependencies = [
     "redis>=5.2.0,<6.0.0",
     "google-genai>=1.0.0,<2.0.0",
     "httpx>=0.27.0,<1.0.0",
+    "prometheus-client>=0.21.0,<1.0.0",
+    "opentelemetry-api>=1.28.0,<2.0.0",
+    "opentelemetry-sdk>=1.28.0,<2.0.0",
 ]
 
 [project.optional-dependencies]
+otlp = [
+    "opentelemetry-exporter-otlp-proto-http>=1.28.0,<2.0.0",
+]
 dev = [
-    "pytest>=8.3.0,<9.0.0",
-    "pytest-asyncio>=0.24.0,<1.0.0",
+    "pytest>=9.0.3,<10.0.0",
+    "pytest-asyncio>=1.0.0,<2.0.0",
+    "pytest-cov>=6.0.0,<7.0.0",
     "aiosqlite>=0.20.0,<1.0.0",
     "ruff>=0.8.0,<1.0.0",
     "mypy>=1.13.0,<2.0.0",
+    "locust>=2.32.0,<3.0.0",
+    "bandit>=1.8.0,<2.0.0",
+    "pip-audit>=2.7.0,<3.0.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.0.3,<10.0.0",
+    "pytest-asyncio>=1.0.0,<2.0.0",
+    "pytest-cov>=6.0.0,<7.0.0",
+    "aiosqlite>=0.20.0,<1.0.0",
+    "ruff>=0.8.0,<1.0.0",
+    "mypy>=1.13.0,<2.0.0",
+    "locust>=2.32.0,<3.0.0",
+    "bandit>=1.8.0,<2.0.0",
+    "pip-audit>=2.7.0,<3.0.0",
 ]
 
 [tool.setuptools.packages.find]
@@ -42,14 +65,42 @@ target-version = "py312"
 select = ["E", "F", "I", "N", "W", "B", "UP", "SIM"]
 ignore = ["B008"]
 
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+line-ending = "lf"
+
 [tool.mypy]
 python_version = "3.12"
 strict = true
 warn_unused_ignores = true
 ignore_missing_imports = true
+explicit_package_bases = true
 plugins = ["pydantic.mypy"]
+exclude = ["migrations/", "loadtests/"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
 pythonpath = ["."]
+addopts = "--strict-markers"
+markers = [
+    "unit: fast isolated unit tests",
+    "integration: API, database, and service integration tests",
+    "security: multi-tenant isolation, auth, RBAC, and privacy tests",
+    "ai: AI pipeline resilience, guardrails, and RAG evaluation tests",
+]
+
+[tool.coverage.run]
+source = ["app"]
+branch = true
+omit = [
+    "app/channels/setup_cli.py",
+    "app/**/__init__.py",
+]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = false
+precision = 1

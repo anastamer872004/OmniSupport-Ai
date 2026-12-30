@@ -6,7 +6,13 @@ from fastapi import APIRouter, Depends, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.dependencies import get_db_session
+from app.api.dependencies import (
+    authorize_tenant_access,
+    get_app_settings,
+    get_db_session,
+    get_optional_principal,
+)
+from app.core.config import Settings
 from app.core.constants import (
     DEFAULT_PAGE_LIMIT,
     MAX_PAGE_LIMIT,
@@ -15,9 +21,9 @@ from app.core.constants import (
     MessageRole,
 )
 from app.core.exceptions import ResourceNotFoundError
+from app.core.security import AuthenticatedPrincipal
 from app.repositories.conversation_repository import ConversationRepository
 from app.repositories.message_repository import MessageRepository
-from app.repositories.tenant_repository import TenantRepository
 from app.schemas.ai import AITraceDTO
 from app.schemas.conversation import (
     ConversationDetailDTO,
@@ -42,15 +48,20 @@ async def list_conversations(
     tenant_slug: str = Query(default="nile-mart", min_length=2, max_length=64),
     limit: int = Query(default=DEFAULT_PAGE_LIMIT, ge=1, le=MAX_PAGE_LIMIT),
     offset: int = Query(default=0, ge=0),
+    principal: AuthenticatedPrincipal | None = Depends(get_optional_principal),
+    settings: Settings = Depends(get_app_settings),
     session: AsyncSession = Depends(get_db_session),
 ) -> list[ConversationSummaryDTO]:
     """List support conversations scoped strictly to a tenant."""
-    tenant = await TenantRepository(session).get_by_slug(tenant_slug)
-    if tenant is None:
-        raise ResourceNotFoundError(f"Tenant '{tenant_slug}' was not found.")
-
+    tenant_id = await authorize_tenant_access(
+        session=session,
+        tenant_slug=tenant_slug,
+        principal=principal,
+        settings=settings,
+        permission="crm:read",
+    )
     items = await ConversationRepository(session).list_by_tenant(
-        tenant_id=tenant.id, limit=limit, offset=offset
+        tenant_id=tenant_id, limit=limit, offset=offset
     )
     return [ConversationSummaryDTO.model_validate(item) for item in items]
 
@@ -59,22 +70,27 @@ async def list_conversations(
 async def get_conversation_detail(
     conversation_id: UUID,
     tenant_slug: str = Query(default="nile-mart", min_length=2, max_length=64),
+    principal: AuthenticatedPrincipal | None = Depends(get_optional_principal),
+    settings: Settings = Depends(get_app_settings),
     session: AsyncSession = Depends(get_db_session),
 ) -> ConversationDetailDTO:
     """Return full conversation thread, escalations, and AI X-Ray traces."""
-    tenant = await TenantRepository(session).get_by_slug(tenant_slug)
-    if tenant is None:
-        raise ResourceNotFoundError(f"Tenant '{tenant_slug}' was not found.")
-
+    tenant_id = await authorize_tenant_access(
+        session=session,
+        tenant_slug=tenant_slug,
+        principal=principal,
+        settings=settings,
+        permission="crm:read",
+    )
     conv_repo = ConversationRepository(session)
-    conversation = await conv_repo.get_by_id(tenant.id, conversation_id)
+    conversation = await conv_repo.get_by_id(tenant_id, conversation_id)
     if conversation is None:
         raise ResourceNotFoundError(f"Conversation '{conversation_id}' not found.")
 
     msg_repo = MessageRepository(session)
-    messages = await msg_repo.list_recent(tenant.id, conversation.id, limit=100)
-    escalations = await conv_repo.list_escalations(tenant.id, conversation.id)
-    traces = await msg_repo.list_traces(tenant.id, conversation.id)
+    messages = await msg_repo.list_recent(tenant_id, conversation.id, limit=100)
+    escalations = await conv_repo.list_escalations(tenant_id, conversation.id)
+    traces = await msg_repo.list_traces(tenant_id, conversation.id)
 
     summary = ConversationSummaryDTO.model_validate(conversation)
     return ConversationDetailDTO(
@@ -89,18 +105,23 @@ async def get_conversation_detail(
 async def list_conversation_traces(
     conversation_id: UUID,
     tenant_slug: str = Query(default="nile-mart", min_length=2, max_length=64),
+    principal: AuthenticatedPrincipal | None = Depends(get_optional_principal),
+    settings: Settings = Depends(get_app_settings),
     session: AsyncSession = Depends(get_db_session),
 ) -> list[AITraceDTO]:
     """Return ordered AI X-Ray execution traces for a conversation."""
-    tenant = await TenantRepository(session).get_by_slug(tenant_slug)
-    if tenant is None:
-        raise ResourceNotFoundError(f"Tenant '{tenant_slug}' was not found.")
-
-    conversation = await ConversationRepository(session).get_by_id(tenant.id, conversation_id)
+    tenant_id = await authorize_tenant_access(
+        session=session,
+        tenant_slug=tenant_slug,
+        principal=principal,
+        settings=settings,
+        permission="crm:read",
+    )
+    conversation = await ConversationRepository(session).get_by_id(tenant_id, conversation_id)
     if conversation is None:
         raise ResourceNotFoundError(f"Conversation '{conversation_id}' not found.")
 
-    traces = await MessageRepository(session).list_traces(tenant.id, conversation.id)
+    traces = await MessageRepository(session).list_traces(tenant_id, conversation.id)
     return [UnifiedMessageEngine.trace_to_dto(t) for t in traces]
 
 
@@ -113,19 +134,24 @@ async def send_human_reply(
     conversation_id: UUID,
     payload: HumanAgentReplyRequest,
     tenant_slug: str = Query(default="nile-dental", min_length=2, max_length=64),
+    principal: AuthenticatedPrincipal | None = Depends(get_optional_principal),
+    settings: Settings = Depends(get_app_settings),
     session: AsyncSession = Depends(get_db_session),
 ) -> MessageDTO:
     """Send a manual reply from a clinic human agent inside a live conversation."""
-    tenant = await TenantRepository(session).get_by_slug(tenant_slug)
-    if tenant is None:
-        raise ResourceNotFoundError(f"Tenant '{tenant_slug}' was not found.")
-
-    conversation = await ConversationRepository(session).get_by_id(tenant.id, conversation_id)
+    tenant_id = await authorize_tenant_access(
+        session=session,
+        tenant_slug=tenant_slug,
+        principal=principal,
+        settings=settings,
+        permission="conversations:write",
+    )
+    conversation = await ConversationRepository(session).get_by_id(tenant_id, conversation_id)
     if conversation is None:
         raise ResourceNotFoundError(f"Conversation '{conversation_id}' not found.")
 
     msg = await MessageRepository(session).create_message(
-        tenant_id=tenant.id,
+        tenant_id=tenant_id,
         conversation_id=conversation.id,
         role=MessageRole.HUMAN_AGENT,
         channel=ChannelType(conversation.channel),
@@ -140,14 +166,19 @@ async def send_human_reply(
 async def takeover_conversation(
     conversation_id: UUID,
     tenant_slug: str = Query(default="nile-dental", min_length=2, max_length=64),
+    principal: AuthenticatedPrincipal | None = Depends(get_optional_principal),
+    settings: Settings = Depends(get_app_settings),
     session: AsyncSession = Depends(get_db_session),
 ) -> ConversationSummaryDTO:
     """Switch a conversation to human takeover (escalated) mode."""
-    tenant = await TenantRepository(session).get_by_slug(tenant_slug)
-    if tenant is None:
-        raise ResourceNotFoundError(f"Tenant '{tenant_slug}' was not found.")
-
-    conversation = await ConversationRepository(session).get_by_id(tenant.id, conversation_id)
+    tenant_id = await authorize_tenant_access(
+        session=session,
+        tenant_slug=tenant_slug,
+        principal=principal,
+        settings=settings,
+        permission="conversations:write",
+    )
+    conversation = await ConversationRepository(session).get_by_id(tenant_id, conversation_id)
     if conversation is None:
         raise ResourceNotFoundError(f"Conversation '{conversation_id}' not found.")
 
@@ -160,14 +191,19 @@ async def takeover_conversation(
 async def release_conversation_to_ai(
     conversation_id: UUID,
     tenant_slug: str = Query(default="nile-dental", min_length=2, max_length=64),
+    principal: AuthenticatedPrincipal | None = Depends(get_optional_principal),
+    settings: Settings = Depends(get_app_settings),
     session: AsyncSession = Depends(get_db_session),
 ) -> ConversationSummaryDTO:
     """Release a conversation back to active AI handling."""
-    tenant = await TenantRepository(session).get_by_slug(tenant_slug)
-    if tenant is None:
-        raise ResourceNotFoundError(f"Tenant '{tenant_slug}' was not found.")
-
-    conversation = await ConversationRepository(session).get_by_id(tenant.id, conversation_id)
+    tenant_id = await authorize_tenant_access(
+        session=session,
+        tenant_slug=tenant_slug,
+        principal=principal,
+        settings=settings,
+        permission="conversations:write",
+    )
+    conversation = await ConversationRepository(session).get_by_id(tenant_id, conversation_id)
     if conversation is None:
         raise ResourceNotFoundError(f"Conversation '{conversation_id}' not found.")
 
